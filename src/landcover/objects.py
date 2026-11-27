@@ -34,7 +34,7 @@ CELL = 1.0
 MIN_BUILDING_AREA = 25.0     # m2
 MIN_BUILDING_WIDTH = 4.0     # m: narrower groups are fences, embankment edges, vehicles
 MIN_BUILDING_HEIGHT = 2.5    # m
-MIN_TREE_HEIGHT = 3.0        # m
+MIN_TREE_HEIGHT = 4.0        # m: lower woody vegetation stays in the map as shrubs, without a tree model
 TREE_WINDOW = 7              # cells: a tree top is the highest canopy cell within this window
 MAX_CROWN_RADIUS = 8.0       # m
 

@@ -23,11 +23,14 @@ from shapely.geometry import shape
 from .ground import fill_nearest
 
 CELL = 0.5                 # m: grid of the top surface
-INLIER = 0.15              # m: a cell belongs to a plane if it is this close to it
-MIN_FACE_CELLS = 16        # 4 m2: smaller groups do not get their own plane
-MAX_PLANES = 8
+INLIER = 0.20              # m: a cell belongs to a plane if it is this close to it
+MIN_FACE_CELLS = 48        # 12 m2: smaller groups do not get their own face
+MAX_PLANES = 8             # upper limit; small buildings get fewer (one per AREA_PER_PLANE)
+AREA_PER_PLANE = 30.0      # m2 of footprint per allowed plane
+MERGE_ANGLE = 10.0         # degrees: planes closer than this in direction ...
+MERGE_OFFSET = 0.35        # ... and this close in height are one face
 MAX_SLOPE = 3.0            # rise over run: steeper "planes" are walls or noise
-SIMPLIFY = 0.6             # m: steps smaller than this are straightened
+SIMPLIFY = 1.0             # m: steps smaller than this are straightened
 
 
 def _fit(u: np.ndarray, v: np.ndarray, z: np.ndarray) -> np.ndarray:
@@ -35,10 +38,10 @@ def _fit(u: np.ndarray, v: np.ndarray, z: np.ndarray) -> np.ndarray:
     return np.linalg.lstsq(np.column_stack([u, v, np.ones(len(u))]), z, rcond=None)[0]
 
 
-def _ransac_planes(u: np.ndarray, v: np.ndarray, z: np.ndarray, rng: np.random.Generator) -> list[np.ndarray]:
+def _ransac_planes(u: np.ndarray, v: np.ndarray, z: np.ndarray, rng: np.random.Generator, limit: int) -> list[np.ndarray]:
     planes: list[np.ndarray] = []
     free = np.ones(len(z), dtype=bool)
-    while len(planes) < MAX_PLANES and free.sum() >= MIN_FACE_CELLS:
+    while len(planes) < limit and free.sum() >= MIN_FACE_CELLS:
         idx = np.flatnonzero(free)
         tri = rng.choice(idx, size=(200, 3))
         p0, p1, p2 = (np.column_stack([u[tri[:, k]], v[tri[:, k]], z[tri[:, k]]]) for k in range(3))
@@ -64,6 +67,30 @@ def _ransac_planes(u: np.ndarray, v: np.ndarray, z: np.ndarray, rng: np.random.G
         free[inliers] = False
     if not planes:                                                       # nothing planar: one flat roof at the typical height
         planes.append(np.array([0.0, 0.0, float(np.median(z))]))
+    return _merge_similar(planes, u, v, z)
+
+
+def _merge_similar(planes: list[np.ndarray], u: np.ndarray, v: np.ndarray, z: np.ndarray) -> list[np.ndarray]:
+    """Planes that point the same way and lie at the same height are one roof face found twice."""
+    merged = True
+    while merged and len(planes) > 1:
+        merged = False
+        owner = np.stack([np.abs(p[0] * u + p[1] * v + p[2] - z) for p in planes]).argmin(axis=0)
+        normals = [np.array([-p[0], -p[1], 1.0]) / np.sqrt(p[0] ** 2 + p[1] ** 2 + 1) for p in planes]
+        for i in range(len(planes)):
+            for j in range(i + 1, len(planes)):
+                angle = np.degrees(np.arccos(np.clip(normals[i] @ normals[j], -1, 1)))
+                both = (owner == i) | (owner == j)
+                if angle > MERGE_ANGLE or both.sum() < 3:
+                    continue
+                gap = np.abs((planes[i][0] - planes[j][0]) * u[both] + (planes[i][1] - planes[j][1]) * v[both] + planes[i][2] - planes[j][2])
+                if np.median(gap) < MERGE_OFFSET:
+                    planes[i] = _fit(u[both], v[both], z[both])
+                    del planes[j]
+                    merged = True
+                    break
+            if merged:
+                break
     return planes
 
 
@@ -101,14 +128,15 @@ def model_roof(x: np.ndarray, y: np.ndarray, hag: np.ndarray, rgb: np.ndarray, p
 
     rr, cc = np.nonzero(has & footprint)
     cu, cv = u0 + (cc + 0.5) * CELL, v1 - (rr + 0.5) * CELL
-    planes = _ransac_planes(cu, cv, top[rr, cc], rng)
+    limit = int(np.clip(footprint.sum() * CELL * CELL / AREA_PER_PLANE, 2, MAX_PLANES))
+    planes = _ransac_planes(cu, cv, top[rr, cc], rng, limit)
 
     # every footprint cell goes to the plane that fits it best; cells without data take their neighbours' plane
     residual = np.stack([np.abs(p[0] * cu + p[1] * cv + p[2] - top[rr, cc]) for p in planes])
     label = np.zeros(shape_, dtype=np.int32)
     label[rr, cc] = residual.argmin(axis=0) + 1
     label = fill_nearest(label, label == 0)
-    votes = np.stack([ndimage.uniform_filter((label == k + 1).astype(np.float32), size=5) for k in range(len(planes))])
+    votes = np.stack([ndimage.uniform_filter((label == k + 1).astype(np.float32), size=7) for k in range(len(planes))])
     label = np.where(footprint, votes.argmax(axis=0) + 1, 0).astype(np.int32)
     # patches too small to be a roof face are absorbed by the face next to them
     for k in range(1, len(planes) + 1):
