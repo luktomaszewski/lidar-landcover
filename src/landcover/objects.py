@@ -23,6 +23,7 @@ from shapely.geometry import shape
 from .classes import SCHEMES
 from .config import Config
 from .evaluate import pred_dir
+from .features import ALL
 from .ground import fill_nearest
 from .landcover import landcover_codes
 from .process import load_tile
@@ -44,18 +45,22 @@ class AreaPoints:
     z: np.ndarray
     hag: np.ndarray
     cover: np.ndarray      # legend codes from landcover.py
+    rgb: np.ndarray        # uint8 (N, 3): colour assigned to the points from aerial photos
 
 
 def load_area(cfg: Config, area: str) -> AreaPoints:
     preds = pred_dir(cfg, SCHEMES[cfg.scheme].name, cfg.feature_set)
-    parts: list[list[np.ndarray]] = [[], [], [], [], []]
+    parts: list[list[np.ndarray]] = [[], [], [], [], [], []]
+    colour_columns = [ALL.index(name) for name in ("red", "green", "blue")]
     for tile in cfg.tiles(area):
         t = load_tile(cfg, tile)
         code, surface = final_codes(cfg, t, np.load(preds / f"{tile}.npy"))
         cover = landcover_codes(code, surface)
         keep = cover > 0
-        for store, values in zip(parts, (t["x"], t["y"], t["z"], t["hag"], cover), strict=True):
-            store.append(values[keep])
+        # photo colours are dark as delivered; stretch them for display
+        rgb = np.clip(t["X"][keep][:, colour_columns].astype(np.float32) * 1.6 * 255, 0, 255).astype(np.uint8)
+        for store, values in zip(parts, (t["x"][keep], t["y"][keep], t["z"][keep], t["hag"][keep], cover[keep], rgb), strict=True):
+            store.append(values)
     return AreaPoints(*(np.concatenate(p) for p in parts))
 
 
@@ -69,6 +74,10 @@ class Grids:
     roof: np.ndarray           # highest building point above ground per cell (0 where none)
     building_count: np.ndarray
     ground_cover: np.ndarray   # most frequent legend code among ground-level points
+    ground_rgb: np.ndarray     # mean photo colour of ground-level points, (rows, cols, 3)
+    roof_rgb: np.ndarray       # mean photo colour of building points
+    canopy_rgb: np.ndarray     # mean photo colour of tree points
+    covered: np.ndarray        # False outside the data (the grid is the bounding box of an irregular area)
 
     def xy(self, rows: np.ndarray, cols: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         return self.x0 + (cols + 0.5) * CELL, self.y1 - (rows + 0.5) * CELL
@@ -91,13 +100,22 @@ def make_grids(p: AreaPoints) -> Grids:
         np.maximum.at(out, flat[mask], p.hag[mask])
         return out.reshape(shape)
 
+    def mean_colour(mask: np.ndarray) -> np.ndarray:
+        n = np.maximum(np.bincount(flat[mask], minlength=size), 1)
+        bands = [np.bincount(flat[mask], weights=p.rgb[mask, b], minlength=size) / n for b in range(3)]
+        colour = np.stack(bands, axis=-1).reshape(*shape, 3)
+        empty = np.bincount(flat[mask], minlength=size).reshape(shape) == 0
+        return np.stack([fill_nearest(colour[..., b], empty) for b in range(3)], axis=-1).astype(np.uint8)
+
     is_building, is_tree = p.cover == 2, p.cover == 3
     ground_codes = (1, 5, 6, 7, 8)
     votes = np.stack([np.bincount(flat[low & (p.cover == c)], minlength=size) for c in ground_codes])
     ground_cover = np.where(votes.sum(axis=0) > 0, np.array(ground_codes)[votes.argmax(axis=0)], 0).reshape(shape)
     ground_cover = fill_nearest(ground_cover, ground_cover == 0).astype(np.uint8)
     return Grids(x0, y1, shape, terrain, highest(is_tree), highest(is_building),
-                 np.bincount(flat[is_building], minlength=size).reshape(shape), ground_cover)
+                 np.bincount(flat[is_building], minlength=size).reshape(shape), ground_cover,
+                 mean_colour(low), mean_colour(is_building), mean_colour(is_tree),
+                 ndimage.binary_closing(np.bincount(flat, minlength=size).reshape(shape) > 0, structure=np.ones((9, 9), bool)))
 
 
 def find_buildings(g: Grids) -> list[dict]:
@@ -121,7 +139,7 @@ def find_buildings(g: Grids) -> list[dict]:
         if height < MIN_BUILDING_HEIGHT:
             continue
         buildings.append({"polygon": polygon, "height": round(height, 2), "ground": round(float(np.median(g.terrain[cells])), 2),
-                          "area": round(float(polygon.area), 1)})
+                          "area": round(float(polygon.area), 1), "rgb": [int(v) for v in g.roof_rgb[cells].mean(axis=0)]})
     return buildings
 
 
@@ -138,7 +156,8 @@ def find_trees(g: Grids) -> list[dict]:
     radius = np.clip(np.sqrt(area / np.pi), 1.0, MAX_CROWN_RADIUS)
     x, y = g.xy(rows, cols)
     return [{"x": round(float(x[i]), 2), "y": round(float(y[i]), 2), "ground": round(float(g.terrain[rows[i], cols[i]]), 2),
-             "height": round(float(g.canopy[rows[i], cols[i]]), 2), "crown_radius": round(float(radius[i]), 2)} for i in range(len(rows))]
+             "height": round(float(g.canopy[rows[i], cols[i]]), 2), "crown_radius": round(float(radius[i]), 2),
+             "rgb": [int(v) for v in g.canopy_rgb[rows[i], cols[i]]]} for i in range(len(rows))]
 
 
 def _geojson(path: Path, name: str, feats: list[dict]) -> None:

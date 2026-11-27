@@ -27,21 +27,25 @@ class Mesh:
     def __init__(self) -> None:
         self.pos: list[np.ndarray] = []
         self.col: list[np.ndarray] = []
+        self.photo: list[np.ndarray] = []
         self.idx: list[np.ndarray] = []
         self.count = 0
 
-    def add(self, pos: np.ndarray, col: np.ndarray | tuple[int, ...], idx: np.ndarray) -> None:
+    def add(self, pos: np.ndarray, col: np.ndarray | tuple[int, ...], idx: np.ndarray,
+            photo: np.ndarray | tuple[int, ...] | list[int] | None = None) -> None:
+        """`col` is the land-cover colour, `photo` the colour from aerial photos (defaults to `col`)."""
         self.pos.append(pos.astype(np.float32))
         self.col.append(np.broadcast_to(np.asarray(col, dtype=np.uint8), (len(pos), 3)))
+        self.photo.append(np.broadcast_to(np.asarray(col if photo is None else photo, dtype=np.uint8), (len(pos), 3)))
         self.idx.append(idx.astype(np.uint32) + self.count)
         self.count += len(pos)
 
     def encoded(self) -> dict[str, str | int]:
         if not self.pos:
-            return {"pos": "", "col": "", "idx": "", "triangles": 0}
+            return {"pos": "", "col": "", "photo": "", "idx": "", "triangles": 0}
         idx = np.concatenate(self.idx)
         enc = lambda a: base64.b64encode(np.ascontiguousarray(a).tobytes()).decode()
-        return {"pos": enc(np.concatenate(self.pos)), "col": enc(np.concatenate(self.col)), "idx": enc(idx), "triangles": len(idx) // 3}
+        return {"pos": enc(np.concatenate(self.pos)), "col": enc(np.concatenate(self.col)), "photo": enc(np.concatenate(self.photo)), "idx": enc(idx), "triangles": len(idx) // 3}
 
 
 def terrain_mesh(g: Grids, centre: tuple[float, float, float]) -> Mesh:
@@ -55,9 +59,12 @@ def terrain_mesh(g: Grids, centre: tuple[float, float, float]) -> Mesh:
     pos = np.column_stack([x.ravel() - centre[0], y.ravel() - centre[1], z.ravel() - centre[2] - 0.15])   # just below the points
     i = (rows[:-1, :-1] * z.shape[1] + cols[:-1, :-1]).ravel()
     w = z.shape[1]
+    covered = g.covered[::TERRAIN_STEP, ::TERRAIN_STEP]
+    inside = (covered[:-1, :-1] & covered[1:, :-1] & covered[:-1, 1:] & covered[1:, 1:]).ravel()   # no surface outside the data
+    i = i[inside]
     idx = np.column_stack([i, i + w, i + 1, i + 1, i + w, i + w + 1]).ravel()
     mesh = Mesh()
-    mesh.add(pos, palette[cover.ravel()], idx)
+    mesh.add(pos, palette[cover.ravel()], idx, g.ground_rgb[::TERRAIN_STEP, ::TERRAIN_STEP].reshape(-1, 3))
     return mesh
 
 
@@ -71,10 +78,10 @@ def building_mesh(buildings: list[dict], centre: tuple[float, float, float]) -> 
         walls = np.vstack([np.column_stack([xy, np.full(n, base)]), np.column_stack([xy, np.full(n, top)])])
         i = np.arange(n)
         j = (i + 1) % n
-        mesh.add(walls, WALL_COLOUR, np.column_stack([i, j, i + n, j, j + n, i + n]).ravel())
+        mesh.add(walls, WALL_COLOUR, np.column_stack([i, j, i + n, j, j + n, i + n]).ravel(), [min(int(v * 1.25) + 25, 255) for v in b["rgb"]])
         for tri in shapely.constrained_delaunay_triangles(b["polygon"]).geoms:
             corners = np.array(tri.exterior.coords)[:3] - np.array(centre[:2])
-            mesh.add(np.column_stack([corners, np.full(3, top)]), ROOF_COLOUR, np.arange(3))
+            mesh.add(np.column_stack([corners, np.full(3, top)]), ROOF_COLOUR, np.arange(3), b["rgb"])
     return mesh
 
 
@@ -91,7 +98,7 @@ def tree_mesh(trees: list[dict], centre: tuple[float, float, float], limit: int,
         r, h = t["crown_radius"], t["height"]
         ring = np.column_stack([x + r * np.cos(angle), y + r * np.sin(angle), np.full(TRUNK_SEGMENTS, ground + 0.35 * h)])
         shade = 0.75 + 0.25 * min(h / 25.0, 1.0)             # taller trees slightly lighter, to read heights
-        mesh.add(np.vstack([ring, [x, y, ground + h]]), tuple(int(c * shade) for c in TREE_COLOUR), cone)
+        mesh.add(np.vstack([ring, [x, y, ground + h]]), tuple(int(c * shade) for c in TREE_COLOUR), cone, t["rgb"])
     return mesh
 
 
@@ -118,7 +125,8 @@ def build_viewer(cfg: Config, area: str = "validation", max_points: int = 300_00
     data = {key: mesh.encoded() for key, mesh in meshes.items()}
     html = (TEMPLATE.replace("__META__", json.dumps(meta)).replace("__MESHES__", json.dumps(data))
             .replace("__POS__", base64.b64encode(pos.tobytes()).decode())
-            .replace("__CLS__", base64.b64encode(c[chosen].astype(np.uint8).tobytes()).decode()))
+            .replace("__CLS__", base64.b64encode(c[chosen].astype(np.uint8).tobytes()).decode())
+            .replace("__RGB__", base64.b64encode(np.ascontiguousarray(points.rgb[chosen]).tobytes()).decode()))
     path = cfg.out_dir / f"{area}_viewer.html"
     path.write_text(html)
     print(f"{len(pos):,} points, {len(buildings)} buildings, {min(len(trees), max_trees)} trees -> {path} ({path.stat().st_size / 1e6:.1f} MB)")
@@ -141,7 +149,9 @@ TEMPLATE = r"""<!doctype html>
   hr { border: 0; border-top: 1px solid #3a3f47; margin: 6px 0; }
 </style></head><body>
 <canvas id="c"></canvas>
-<div id="panel"><h1 id="title"></h1><div id="layers"></div><hr><div id="legend"></div>
+<div id="panel"><h1 id="title"></h1><div id="layers"></div><hr>
+  <label class="row"><input type="radio" name="mode" value="0" checked><span>colour by land cover</span></label>
+  <label class="row"><input type="radio" name="mode" value="1"><span>colour from aerial photos</span></label><hr><div id="legend"></div>
   <div class="ctl"><span>point size</span><input id="size" type="range" min="1" max="6" step="0.5" value="2"></div>
   <div class="ctl"><span>height &times;</span><input id="zscale" type="range" min="1" max="5" step="0.5" value="1"></div>
   <div id="help">drag: rotate &middot; shift-drag or right-drag: pan &middot; wheel: zoom</div></div>
@@ -151,23 +161,25 @@ const MESHES = __MESHES__;
 const bytes = s => Uint8Array.from(atob(s), ch => ch.charCodeAt(0));
 const pos = new Float32Array(bytes("__POS__").buffer);
 const cls = bytes("__CLS__");
+const rgb = bytes("__RGB__");
+let photo = 0;
 const canvas = document.getElementById("c");
 const gl = canvas.getContext("webgl", {antialias: true});
 gl.getExtension("OES_element_index_uint"); gl.getExtension("OES_standard_derivatives");
-const vs = `attribute vec3 p; attribute float k; uniform mat4 m; uniform float size, zs; uniform vec3 pal[9]; uniform float on[9]; varying vec3 col; varying float vis;
+const vs = `attribute vec3 p; attribute float k; attribute vec3 ph; uniform mat4 m; uniform float size, zs, photo; uniform vec3 pal[9]; uniform float on[9]; varying vec3 col; varying float vis;
   void main(){ int i = int(k + 0.5); vec3 c = vec3(1.0); float v = 0.0;
     for (int j = 0; j < 9; j++) { if (j == i) { c = pal[j]; v = on[j]; } }
-    col = c; vis = v; gl_Position = m * vec4(p.x, p.y, p.z * zs, 1.0); gl_PointSize = v > 0.5 ? size : 0.0; }`;
+    col = mix(c, ph, photo); vis = v; gl_Position = m * vec4(p.x, p.y, p.z * zs, 1.0); gl_PointSize = v > 0.5 ? size : 0.0; }`;
 const fs = `precision mediump float; varying vec3 col; varying float vis; void main(){ if (vis < 0.5) discard; gl_FragColor = vec4(col, 1.0); }`;
 function shader(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
 const prog = gl.createProgram(); gl.attachShader(prog, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, fs));
 gl.linkProgram(prog);
 const make = (data, target) => { const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, data, gl.STATIC_DRAW); return b; };
-const pointPos = make(pos, gl.ARRAY_BUFFER), pointCls = make(Float32Array.from(cls), gl.ARRAY_BUFFER);
+const pointPos = make(pos, gl.ARRAY_BUFFER), pointCls = make(Float32Array.from(cls), gl.ARRAY_BUFFER), pointRgb = make(rgb, gl.ARRAY_BUFFER);
 // meshes: flat shading from screen-space derivatives, so no normals need to be stored
-const mvs = `attribute vec3 p; attribute vec3 c; uniform mat4 m; uniform float zs; varying vec3 col; varying vec3 wp;
-  void main(){ vec3 q = vec3(p.x, p.y, p.z * zs); col = c; wp = q; gl_Position = m * vec4(q, 1.0); }`;
+const mvs = `attribute vec3 p; attribute vec3 c; attribute vec3 ph; uniform mat4 m; uniform float zs, photo; varying vec3 col; varying vec3 wp;
+  void main(){ vec3 q = vec3(p.x, p.y, p.z * zs); col = mix(c, ph, photo); wp = q; gl_Position = m * vec4(q, 1.0); }`;
 const mfs = `#extension GL_OES_standard_derivatives : enable
   precision mediump float; varying vec3 col; varying vec3 wp;
   void main(){ vec3 n = normalize(cross(dFdx(wp), dFdy(wp))); float l = 0.55 + 0.45 * abs(dot(n, normalize(vec3(0.4, 0.3, 0.85))));
@@ -175,7 +187,7 @@ const mfs = `#extension GL_OES_standard_derivatives : enable
 const mprog = gl.createProgram(); gl.attachShader(mprog, shader(gl.VERTEX_SHADER, mvs)); gl.attachShader(mprog, shader(gl.FRAGMENT_SHADER, mfs)); gl.linkProgram(mprog);
 const layers = {points: {on: true}};
 for (const item of META.layers) { const d = MESHES[item.key]; if (!d.triangles) continue;
-  layers[item.key] = {on: true, pos: make(new Float32Array(bytes(d.pos).buffer), gl.ARRAY_BUFFER), col: make(bytes(d.col), gl.ARRAY_BUFFER),
+  layers[item.key] = {on: true, pos: make(new Float32Array(bytes(d.pos).buffer), gl.ARRAY_BUFFER), col: make(bytes(d.col), gl.ARRAY_BUFFER), photo: make(bytes(d.photo), gl.ARRAY_BUFFER),
     idx: make(new Uint32Array(bytes(d.idx).buffer), gl.ELEMENT_ARRAY_BUFFER), n: d.triangles * 3}; }
 const layerBox = document.getElementById("layers");
 for (const item of [{key: "points", name: "point cloud"}, ...META.layers]) { if (!layers[item.key]) continue;
@@ -211,14 +223,18 @@ function draw(){ const dpr = window.devicePixelRatio || 1, w = canvas.clientWidt
   const zs = document.getElementById("zscale").value;
   gl.useProgram(mprog);
   gl.uniformMatrix4fv(gl.getUniformLocation(mprog, "m"), false, m); gl.uniform1f(gl.getUniformLocation(mprog, "zs"), zs);
-  const mp = gl.getAttribLocation(mprog, "p"), mc = gl.getAttribLocation(mprog, "c");
+  gl.uniform1f(gl.getUniformLocation(mprog, "photo"), photo);
+  const mp = gl.getAttribLocation(mprog, "p"), mc = gl.getAttribLocation(mprog, "c"), mh = gl.getAttribLocation(mprog, "ph");
   for (const key of ["terrain", "buildings", "trees"]) { const L = layers[key]; if (!L || !L.on) continue;
     gl.bindBuffer(gl.ARRAY_BUFFER, L.pos); gl.enableVertexAttribArray(mp); gl.vertexAttribPointer(mp, 3, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, L.col); gl.enableVertexAttribArray(mc); gl.vertexAttribPointer(mc, 3, gl.UNSIGNED_BYTE, true, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, L.photo); gl.enableVertexAttribArray(mh); gl.vertexAttribPointer(mh, 3, gl.UNSIGNED_BYTE, true, 0, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, L.idx); gl.drawElements(gl.TRIANGLES, L.n, gl.UNSIGNED_INT, 0); }
   if (!layers.points.on) return;
   gl.useProgram(prog);
-  const pp = gl.getAttribLocation(prog, "p"), pk = gl.getAttribLocation(prog, "k");
+  const pp = gl.getAttribLocation(prog, "p"), pk = gl.getAttribLocation(prog, "k"), ph = gl.getAttribLocation(prog, "ph");
+  gl.bindBuffer(gl.ARRAY_BUFFER, pointRgb); gl.enableVertexAttribArray(ph); gl.vertexAttribPointer(ph, 3, gl.UNSIGNED_BYTE, true, 0, 0);
+  gl.uniform1f(gl.getUniformLocation(prog, "photo"), photo);
   gl.bindBuffer(gl.ARRAY_BUFFER, pointPos); gl.enableVertexAttribArray(pp); gl.vertexAttribPointer(pp, 3, gl.FLOAT, false, 0, 0);
   gl.bindBuffer(gl.ARRAY_BUFFER, pointCls); gl.enableVertexAttribArray(pk); gl.vertexAttribPointer(pk, 1, gl.FLOAT, false, 0, 0);
   gl.uniformMatrix4fv(gl.getUniformLocation(prog, "m"), false, m);
@@ -236,6 +252,7 @@ canvas.addEventListener("pointermove", e => { if (!drag) return; const dx = e.cl
   draw(); });
 canvas.addEventListener("wheel", e => { e.preventDefault(); dist = Math.min(META.radius * 6, Math.max(20, dist * Math.exp(e.deltaY * 0.001))); draw(); }, {passive: false});
 for (const id of ["size", "zscale"]) document.getElementById(id).oninput = draw;
+for (const r of document.querySelectorAll("input[name=mode]")) r.onchange = e => { photo = +e.target.value; draw(); };
 window.addEventListener("resize", draw); draw();
 </script></body></html>
 """

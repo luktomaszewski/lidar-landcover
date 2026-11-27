@@ -45,7 +45,7 @@ Or step by step (`make <step>` does the same):
 | `uv run landcover evaluate` | classifies both areas, reports agreement with the vendor | `data/out/…/report_*.md` |
 | `uv run landcover products` | classified LAZ; the land-cover map (GeoTIFF and a PNG with legend); rasters of classes, cover height, vegetation density and ground surface type | `data/out/…/laz/`, `*.tif`, `*_landcover.png` |
 | `uv run landcover objects` | building blocks (outline + height) and single trees (position, height, crown radius) | `data/out/…/*_buildings.geojson`, `*_trees.geojson` |
-| `uv run landcover viewer` | standalone 3D viewer: point cloud, terrain surface, building blocks and trees in one HTML file, no server | `data/out/…/*_viewer.html` |
+| `uv run landcover viewer` | standalone 3D viewer: point cloud, terrain surface, building blocks and trees in one HTML file, no server; coloured by land cover or by the photo colours stored in the points | `data/out/…/*_viewer.html` |
 | `uv run landcover sample` | draws points for manual labelling | `data/out/…/sample/` |
 | `uv run landcover sample-panels` | renders one image per sample point (top views + cross-sections) for labelling | `sample/panels/*.png` |
 | `uv run landcover sample --surface` (also `sample-panels`, `evaluate-sample`) | the same check-sample workflow for the ground surface types | `sample_surface/` |
