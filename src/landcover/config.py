@@ -21,10 +21,14 @@ class Config:
     data_dir: Path
     series: str
     year: int
+    product: str
     bbox: tuple[float, float, float, float]
     areas: dict[str, tuple[str, ...]]
     ortho_year: int
     ortho_color: str
+    ortho_pixel: float
+    sentinel_year: int
+    sentinel_max_cloud: float
     ground: GroundParams
     k_neighbors: int
     buffer: float
@@ -38,7 +42,7 @@ class Config:
 
     @property
     def _run(self) -> str:
-        return f"{self.series}_{self.year}"
+        return f"{self.series}_{self.year}" + (f"_{self.product}" if self.product else "")
 
     @property
     def raw_dir(self) -> Path:
@@ -69,16 +73,21 @@ def load_config(path: str | Path = "config.toml") -> Config:
         raw = tomllib.load(fh)
     d, g, f, m = raw["data"], raw["ground"], raw["features"], raw["model"]
     o = raw.get("ortho", {})
+    s = raw.get("sentinel", {})
     root = path.parent
     return Config(
         root=root,
         data_dir=(root / d["dir"]).resolve(),
         series=d["series"],
         year=int(d["year"]),
+        product=str(d.get("product", "")),
         bbox=tuple(d["bbox"]),
         areas={name: tuple(a["tiles"]) for name, a in raw["areas"].items()},
         ortho_year=int(o.get("year", 0)),
         ortho_color=str(o.get("color", "CIR")),
+        ortho_pixel=float(o.get("pixel", 0.0)),
+        sentinel_year=int(s.get("year", 0)),
+        sentinel_max_cloud=float(s.get("max_cloud", 60)),
         ground=GroundParams(g["cell"], g["max_window"], g["slope"], g["threshold"], g["slope_scalar"]),
         k_neighbors=int(f["k_neighbors"]),
         buffer=float(f["buffer"]),

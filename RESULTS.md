@@ -1,4 +1,8 @@
-# Results – 2011 flight (KRON86), run of 2026-11-27
+# Results
+
+Two runs: the 2011 flight (most of this file; `configs/2011.toml`) and the March 2025 flight (last section; `config.toml`).
+
+## 2011 flight (KRON86)
 
 Data: 13 tiles of job M-3334-010/11, LAS 1.2 point format 3, 92 M points, 18–25 pts/m². GPS timestamps put the flights on 12 and 14 July and 3–6 August 2011. Training area: 4 tiles (Paniowice), validation area: 9 tiles (Świniary).
 
@@ -77,3 +81,33 @@ No measurable gain for the main classes; water got worse. The likely reason, not
 - Whether a human labeller agrees with the AI labels; a spot check of 30-40 points would tell.
 - How the model transfers to the 2019, 2022, 2024 and 2025 flights of the same area.
 - Why water fails, and whether a near-infrared orthophoto fixes it.
+
+## March 2025 flight (EVRF2007, product 84048)
+
+12 tiles, 141 M points, flown on 19 March 2025 (leaf-off), 20-45 pts/m². Training area: Odra river, floodplain forest and the sewage treatment plant (6 tiles). Validation area: Świniary (6 tiles, about 4 km east). All figures are agreement with the vendor classification on the validation area; there is no independent check sample for this flight yet.
+
+| | lidar | lidar + NIR orthophoto + Sentinel-2 (every 5th point) |
+|---|---|---|
+| overall agreement | 97.6% (97.0–98.0) | 99.3% (99.1–99.4) |
+| ground_low_cover F1 | 0.981 | 0.995 |
+| vegetation F1 | 0.995 | 0.997 |
+| building F1 | 0.816 | 0.915 |
+| building precision | 71.2% | 92.5% |
+| vendor ground called water | 1.61% of points | 0.34% |
+
+- Own ground filter vs vendor ground: recall 98–100% on all 12 tiles.
+- With lidar features alone the model over-predicts buildings (one in four building points is not a vendor building). Training buildings are mostly a treatment plant, validation buildings are houses; whether that is the cause was not tested.
+- The vendor marks almost no water in the validation area, so water cannot be scored. The lidar-only model calls patches of fields water; who is right is unknown.
+- Hand-set rules reach 98.8% overall but find only 41% of buildings.
+- The orthophoto (2025, 0.25 m, colour-infrared) is leaf-on while the scan is leaf-off; the Sentinel-2 composite uses 51 scenes of 2025.
+
+### Ground surface types (rule on the Sentinel-2 composite, not validated)
+
+| type | rule | share of ground points, validation |
+|---|---|---|
+| never green | yearly high NDVI < 0.65 | 3.1% |
+| seasonally green | high ≥ 0.65, yearly low < 0.30 | 33.8% |
+| permanently green | yearly low ≥ 0.30 | 29.5% |
+| under canopy or roof | something taller than 2 m in the same 1 m cell | 33.6% |
+
+Unsupervised clustering of ground points on spectral, seasonal and intensity features did not separate paved surfaces from bare soil: median laser intensity is the same for both.

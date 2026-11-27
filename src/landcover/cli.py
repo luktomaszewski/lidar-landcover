@@ -34,7 +34,9 @@ def main() -> None:
     # imports are local so that `--help` responds instantly
     if args.step in ("download", "all"):
         from .download import download
+        from .sentinel import build_composite
         download(cfg)
+        build_composite(cfg)
     if args.step in ("process", "all"):
         from .process import process_all
         process_all(cfg, force=getattr(args, "force", False))

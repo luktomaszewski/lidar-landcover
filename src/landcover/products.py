@@ -12,6 +12,10 @@ from .classes import SCHEMES, to_las_codes
 from .config import Config
 from .evaluate import pred_dir
 from .process import load_tile
+from .sentinel import composite_path
+from .surface import NAMES as SURFACE_NAMES
+from .surface import PALETTE as SURFACE_PALETTE
+from .surface import surface_type
 
 PALETTE = {0: (255, 255, 255, 0), 2: (235, 220, 150, 255), 3: (190, 220, 110, 255), 4: (120, 175, 40, 255),
            5: (30, 110, 30, 255), 6: (220, 30, 30, 255), 9: (90, 170, 230, 255)}
@@ -33,7 +37,8 @@ def make_products(cfg: Config, write_laz: bool = True) -> None:
     preds = pred_dir(cfg, scheme.name, cfg.feature_set)
     (cfg.out_dir / "laz").mkdir(parents=True, exist_ok=True)
     for area in cfg.areas:
-        xs, ys, hags, codes = [], [], [], []
+        xs, ys, hags, codes, surfaces = [], [], [], [], []
+        with_surface = composite_path(cfg) is not None and composite_path(cfg).exists()  # type: ignore[union-attr]
         for tile in cfg.tiles(area):
             t = load_tile(cfg, tile)
             code = to_las_codes(np.load(preds / f"{tile}.npy"), t["hag"], t["is_ground"], scheme)
@@ -47,6 +52,8 @@ def make_products(cfg: Config, write_laz: bool = True) -> None:
             ys.append(t["y"][ok])
             hags.append(t["hag"][ok])
             codes.append(code[ok])
+            if with_surface:
+                surfaces.append(surface_type(t["X"])[ok])
         x, y, hag, code = (np.concatenate(a) for a in (xs, ys, hags, codes))
         x0, y1 = float(np.floor(x.min())), float(np.ceil(y.max()))
 
@@ -76,4 +83,13 @@ def make_products(cfg: Config, write_laz: bool = True) -> None:
             below = np.bincount(flat[not_building & (hag < hi)], minlength=size)
             bands.append(np.where(below > 0, inside / np.maximum(below, 1), -1.0).reshape(shape).astype(np.float32))
         _write(cfg.out_dir / f"{area}_vegetation_density_2m.tif", np.stack(bands), x0, y1, 2.0, -1.0)
+        # --- 2 m: surface type of ground points (most frequent type per cell), from the Sentinel-2 composite
+        if with_surface:
+            surface = np.concatenate(surfaces)
+            ground = np.isin(code, (2, 3)) & (surface > 0)
+            votes = np.stack([np.bincount(flat[ground & (surface == s)], minlength=size) for s in SURFACE_NAMES])
+            winner = np.where(votes.sum(axis=0) > 0, np.array(list(SURFACE_NAMES))[votes.argmax(axis=0)], 0).astype(np.uint8)
+            _write(cfg.out_dir / f"{area}_ground_surface_2m.tif", winner.reshape(shape), x0, y1, 2.0, 0, SURFACE_PALETTE)
+            share = np.bincount(surface[ground], minlength=5)[1:] / max(int(ground.sum()), 1)
+            print(f"{area}: ground surface types: " + ", ".join(f"{n} {100 * v:.1f}%" for n, v in zip(SURFACE_NAMES.values(), share, strict=True)), flush=True)
         print(f"{area}: rasters written to {cfg.out_dir}", flush=True)

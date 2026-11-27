@@ -12,6 +12,7 @@ dependencies = [
     "rasterio>=1.4",
     "joblib>=1.4",
     "matplotlib>=3.11.2",
+    "pyproj>=3.8.0",
 ]
 
 [project.scripts]

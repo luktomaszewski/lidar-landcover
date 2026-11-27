@@ -1,0 +1,52 @@
+# 2011 flight (July-August, about 20 pts/m2). Run with: uv run landcover --config configs/2011.toml <step>
+
+[data]
+dir = "../data"             # relative to this file
+series = "KRON86"           # KRON86 (flights 2010-2019) or EVRF2007 (2018-2026)
+year = 2011                 # available for this area: KRON86 2011; EVRF2007 2019, 2022, 2024, 2025
+# rectangle used to query the tile index, EPSG:2180: north_min, east_min, north_max, east_max
+bbox = [369500, 353700, 374150, 359550]
+
+# Training area: Paniowice + gravel pit, four 1:1250 sheets
+[areas.train]
+tiles = [
+  "M-33-34-B-d-1-4-4-4", "M-33-34-B-d-2-3-3-3",
+  "M-33-34-B-d-3-2-2-2", "M-33-34-B-d-4-1-1-1",
+]
+
+# Validation area: Swiniary, nine sheets (about 3 km east of the training area)
+[areas.validation]
+tiles = [
+  "M-33-34-B-d-4-2-1-1", "M-33-34-B-d-4-2-1-2", "M-33-34-B-d-4-2-2-1",
+  "M-33-34-B-d-4-2-1-3", "M-33-34-B-d-4-2-1-4", "M-33-34-B-d-4-2-2-3",
+  "M-33-34-B-d-4-2-3-1", "M-33-34-B-d-4-2-3-2", "M-33-34-B-d-4-2-4-1",
+]
+
+[ortho]                     # optional near-infrared orthophoto (features nir, ndvi, ndwi; feature set lidar+nir)
+year = 2015                 # 0 = do not use. CIR exists for this area for 2015, 2017, 2021, 2023, 2024, 2025
+color = "CIR"               # CIR bands are: near infrared, red, green
+pixel = 0.5                 # m
+
+[sentinel]                  # optional Sentinel-2 yearly composite (features s2_*; feature set lidar+nir+s2)
+year = 0                 # 0 = do not use; data exist from mid-2015
+max_cloud = 60              # skip scenes with more cloud than this (percent of the whole scene)
+
+[ground]                    # ground filter (simplified SMRF, Pingel et al. 2013)
+cell = 1.0                  # m
+max_window = 18.0           # m; largest object (building) the filter must remove
+slope = 0.15                # maximum terrain slope (tangent)
+threshold = 0.25            # m; a point closer than this to the terrain model is ground
+slope_scalar = 1.25         # extra tolerance on slopes
+
+[features]
+k_neighbors = 16            # neighbourhood size for geometric features
+buffer = 15.0               # m; margin taken from neighbouring tiles to avoid seams
+geometry_min_height = 0.3   # m; neighbourhood geometry is computed only above this height (it is the slow part and tells nothing about ground)
+
+[model]
+scheme = "base"             # base | vendor  (see src/landcover/classes.py)
+feature_set = "lidar"       # lidar | lidar+rgb | lidar+nir
+points_per_class = 400000   # training points sampled per class
+trees = 100                 # boosting rounds (one tree per class each); 300 gave the same accuracy at 3x the prediction time
+learning_rate = 0.2
+seed = 2026

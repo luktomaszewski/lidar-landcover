@@ -12,6 +12,7 @@ from .cloud import read_with_buffer
 from .config import Config
 from .features import ALL, compute_features
 from .ground import classify_ground
+from .sentinel import composite_path
 
 
 def process_tile(cfg: Config, tile: str) -> dict[str, Any]:
@@ -21,7 +22,7 @@ def process_tile(cfg: Config, tile: str) -> dict[str, Any]:
     is_ground, low_noise, hag, dem = classify_ground(cloud.x, cloud.y, cloud.z, last, cfg.ground)
     high_noise = hag > 80.0                       # birds, clouds; nothing in this valley grows that tall
     valid = ~(low_noise | high_noise)
-    X = compute_features(cloud, hag, is_ground, valid, dem, cfg.k_neighbors, cfg.geometry_min_height, cfg.ortho_dir)
+    X = compute_features(cloud, hag, is_ground, valid, dem, cfg.k_neighbors, cfg.geometry_min_height, cfg.ortho_dir, composite_path(cfg))
 
     core = cloud.core
     vendor = cloud.vendor_class[core]

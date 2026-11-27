@@ -2,29 +2,38 @@
 
 [data]
 dir = "data"                # downloads and everything computed (kept out of the repository)
-series = "KRON86"           # KRON86 (flights 2010-2019) or EVRF2007 (2018-2026)
-year = 2011                 # available for this area: KRON86 2011; EVRF2007 2019, 2022, 2024, 2025
+series = "EVRF2007"         # KRON86 (flights 2010-2019) or EVRF2007 (2018-2026)
+year = 2025                 # available for this area: KRON86 2011; EVRF2007 2019, 2022, 2024, 2025
+# The 2025 index lists two flights per tile; the number is the folder in the download URL:
+# 84048 = 19 March 2025 (leaf-off, about 40 pts/m2), 84169 = 12-13 August 2025 (leaf-on, about 75 pts/m2)
+product = "84048"
 # rectangle used to query the tile index, EPSG:2180: north_min, east_min, north_max, east_max
 bbox = [369500, 353700, 374150, 359550]
 
-# Training area: Paniowice + gravel pit, four 1:1250 sheets
+# Training area: Odra river, floodplain forest and the sewage treatment plant, west edge of Wroclaw
 [areas.train]
 tiles = [
-  "M-33-34-B-d-1-4-4-4", "M-33-34-B-d-2-3-3-3",
-  "M-33-34-B-d-3-2-2-2", "M-33-34-B-d-4-1-1-1",
+  "6.150.11.03.1", "6.150.11.03.2",
+  "6.150.11.03.3", "6.150.11.03.4",
+  "6.150.11.08.1", "6.150.11.08.2",
 ]
 
-# Validation area: Swiniary, nine sheets (about 3 km east of the training area)
+# Validation area: Swiniary, about 4 km east of the training area
 [areas.validation]
 tiles = [
-  "M-33-34-B-d-4-2-1-1", "M-33-34-B-d-4-2-1-2", "M-33-34-B-d-4-2-2-1",
-  "M-33-34-B-d-4-2-1-3", "M-33-34-B-d-4-2-1-4", "M-33-34-B-d-4-2-2-3",
-  "M-33-34-B-d-4-2-3-1", "M-33-34-B-d-4-2-3-2", "M-33-34-B-d-4-2-4-1",
+  "6.150.12.01.1", "6.150.12.01.2",
+  "6.150.12.01.3", "6.150.12.01.4",
+  "6.150.12.06.1", "6.150.12.06.2",
 ]
 
 [ortho]                     # optional near-infrared orthophoto (features nir, ndvi, ndwi; feature set lidar+nir)
-year = 2015                 # 0 = do not use. CIR exists for this area for 2015, 2017, 2021, 2023, 2024, 2025
+year = 2025                 # 0 = do not use. CIR exists for this area for 2015, 2017, 2021, 2023, 2024, 2025
 color = "CIR"               # CIR bands are: near infrared, red, green
+pixel = 0.25                # m; 2025 also has 0.05 m sheets, far larger than needed
+
+[sentinel]                  # optional Sentinel-2 yearly composite (features s2_*; feature set lidar+nir+s2)
+year = 2025                 # 0 = do not use; data exist from mid-2015
+max_cloud = 60              # skip scenes with more cloud than this (percent of the whole scene)
 
 [ground]                    # ground filter (simplified SMRF, Pingel et al. 2013)
 cell = 1.0                  # m
@@ -40,7 +49,7 @@ geometry_min_height = 0.3   # m; neighbourhood geometry is computed only above t
 
 [model]
 scheme = "base"             # base | vendor  (see src/landcover/classes.py)
-feature_set = "lidar"       # lidar | lidar+rgb | lidar+nir
+feature_set = "lidar"       # lidar | lidar+rgb | lidar+nir | lidar+nir+s2
 points_per_class = 400000   # training points sampled per class
 trees = 100                 # boosting rounds (one tree per class each); 300 gave the same accuracy at 3x the prediction time
 learning_rate = 0.2

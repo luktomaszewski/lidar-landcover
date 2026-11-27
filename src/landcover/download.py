@@ -38,6 +38,9 @@ def fetch_index(cfg: Config) -> list[dict[str, str]]:
         for field in FIELDS:
             m = re.search(rf"<gugik:{field}>([^<]*)<", member)
             row[field] = m.group(1) if m else ""
+        # one index year can hold several flights; they differ by the folder in the download URL
+        if cfg.product and f"/{cfg.product}/" not in row["url_do_pobrania"]:
+            continue
         tiles.append(row)
     return tiles
 
@@ -61,7 +64,10 @@ def download_ortho(cfg: Config) -> list[Path]:
     for member in xml.split("<wfs:member>")[1:]:
         colour = re.search(r"<gugik:kolor>([^<]*)<", member)
         link = re.search(r"<gugik:url_do_pobrania>([^<]*)<", member)
+        pixel = re.search(r"<gugik:piksel>([^<]*)<", member)
         if not colour or not link or colour.group(1) != cfg.ortho_color:
+            continue
+        if cfg.ortho_pixel and (not pixel or abs(float(pixel.group(1)) - cfg.ortho_pixel) > 1e-6):
             continue
         target = cfg.ortho_dir / link.group(1).rsplit("/", 1)[-1]
         if not target.exists():

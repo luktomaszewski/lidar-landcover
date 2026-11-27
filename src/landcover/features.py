@@ -12,6 +12,7 @@ Three groups:
   the share of empty cells around it and the distance to the nearest empty patch.
 RGB features are a separate group because colour in GUGiK data comes from photos, not the scanner.
 NIR features come from an optional colour-infrared orthophoto (bands: near infrared, red, green).
+S2 features come from an optional Sentinel-2 yearly composite (10 m pixels; see sentinel.py).
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from scipy.spatial import ConvexHull, cKDTree
 
 from .cloud import Cloud
 from .ground import Grid
+from .sentinel import sentinel_features
 
 POINT = ["hag", "intensity", "return_number", "num_returns", "rel_return"]
 GEOMETRY = ["linearity", "planarity", "sphericity", "curvature", "verticality", "knn_radius", "knn_zstd"]
@@ -35,13 +37,15 @@ RELATIVE = ["int_rel", "depth_below_top", "dem_slope", "dem_rel"]
 VOID = ["void_frac", "void_dist"]
 RGB = ["red", "green", "blue", "exg", "brightness"]
 NIR = ["nir", "ndvi", "ndwi"]
+S2 = ["s2_ndvi_p10", "s2_ndvi_median", "s2_ndvi_p90", "s2_mndwi_median", "s2_mndwi_p90"]
 
 FEATURE_SETS: dict[str, list[str]] = {
     "lidar": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + VOID,
     "lidar+rgb": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + VOID + RGB,
     "lidar+nir": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + VOID + NIR,
+    "lidar+nir+s2": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + VOID + NIR + S2,
 }
-ALL = FEATURE_SETS["lidar+rgb"] + NIR
+ALL = FEATURE_SETS["lidar+rgb"] + NIR + S2
 
 
 class CellStats:
@@ -156,7 +160,7 @@ def ortho_features(x: np.ndarray, y: np.ndarray, ortho_dir: Path | None) -> dict
 
 def compute_features(
     cloud: Cloud, hag: np.ndarray, is_ground: np.ndarray, valid: np.ndarray, dem: Grid, k: int,
-    geometry_min_height: float = 0.0, ortho_dir: Path | None = None,
+    geometry_min_height: float = 0.0, ortho_dir: Path | None = None, sentinel_path: Path | None = None,
 ) -> np.ndarray:
     """Feature matrix (float32) for `cloud.core` points. `valid` keeps noise out of neighbourhoods."""
     core = cloud.core
@@ -205,6 +209,7 @@ def compute_features(
 
     feats["void_frac"], feats["void_dist"] = void_features(cloud, valid, dem)
     feats.update(ortho_features(cloud.x, cloud.y, ortho_dir))
+    feats.update(sentinel_features(cloud.x, cloud.y, sentinel_path))
 
     # --- colour
     r, g, b = cloud.rgb[:, 0], cloud.rgb[:, 1], cloud.rgb[:, 2]

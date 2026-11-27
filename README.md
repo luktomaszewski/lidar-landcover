@@ -6,7 +6,7 @@ Results of the run on the 2011 data are in `RESULTS.md`.
 
 ## Findings so far
 
-From one site (two areas about 3 km apart in the Widawa valley, 2011 flight, 92 M points). Numbers are in `RESULTS.md`. Each point says what was measured and how far it can be trusted.
+Points 1-10 come from one site and one flight (two areas about 3 km apart in the Widawa valley, 2011, 92 M points); points 11-12 from the March 2025 flight over the neighbouring part of Wrocław. Numbers are in `RESULTS.md`. Each point says what was measured and how far it can be trusted.
 
 1. **Ground, vegetation and buildings are classified reliably.** On an area the model never saw it agrees with the vendor classification on 97.2% of points and scores 98.0% ± 2.1 on a 300-point check sample labelled independently of both. *Caveat:* the check labels were made by an AI model reading rendered cross-sections, not by a person in the field; a human spot check is still outstanding.
 2. **The model is as good as the vendor product, not better.** The vendor classification agrees with the same check labels on 96.3% of points. The model learned from vendor labels, so matching them is the expected ceiling.
@@ -19,6 +19,9 @@ From one site (two areas about 3 km apart in the Widawa valley, 2011 flight, 92 
 9. **Fewer trees cost nothing here.** 100 trees per class at a higher learning rate match 300 trees and predict about three times faster.
 10. **Check the timestamps, not the catalogue.** The "2011" scan was flown on five days between 12 July and 6 August, across harvest. The "2025" entry holds two separate flights, one in March and one in August. Season and date spread change what the same field or forest looks like.
 
+11. **Seasonal satellite data helped where colour and a single infrared image did not.** On the March 2025 flight, adding a same-year colour-infrared orthophoto and a Sentinel-2 yearly composite raised agreement with the vendor from 97.6% to 99.3% and building precision from 71% to 93%. *Caveat:* measured against the vendor only, on every fifth point; no independent check sample exists for 2025 yet.
+12. **Ground can be split by how green it is over a year, but not into paved versus bare.** A rule on the Sentinel-2 composite separates never-green, seasonally green (arable) and permanently green (grassland) ground. Paved and bare soil return the laser equally and are both never green, and anything narrower than a 10 m pixel is lost. *Caveat:* thresholds are conventions (the distributions have no gaps) and the result has not been validated.
+
 What these findings do not cover: other terrain, other sensors, transfer between flights, and accuracy against field truth.
 
 ## Running
@@ -27,23 +30,25 @@ Requirements: [uv](https://docs.astral.sh/uv/) (installs the right Python and de
 
 ```sh
 uv sync                  # environment with pinned versions (uv.lock)
-uv run landcover all     # download → process → train → evaluate → products; about 20 min
+uv run landcover all     # download → process → train → evaluate → products
 ```
+
+`config.toml` is set up for the March 2025 flight (130 M points, about an hour and 25 GB of disk). The 2011 run behind most of `RESULTS.md` is `uv run landcover --config configs/2011.toml all` (about 20 min).
 
 Or step by step (`make <step>` does the same):
 
 | Command | What it does | Output |
 |---|---|---|
-| `uv run landcover download` | downloads LAZ tiles from the Geoportal | `data/raw/` |
+| `uv run landcover download` | downloads LAZ tiles and, if configured, orthophoto sheets; builds the Sentinel-2 composite | `data/raw/` |
 | `uv run landcover process` | ground filter, height above ground, 39 features per point (31 used by the default model) | `data/work/` |
 | `uv run landcover train` | trains the classifier on the training area | `data/out/…/model_*.joblib` |
 | `uv run landcover evaluate` | classifies both areas, reports agreement with the vendor | `data/out/…/report_*.md` |
-| `uv run landcover products` | classified LAZ and GeoTIFF rasters | `data/out/…/laz/`, `*.tif` |
+| `uv run landcover products` | classified LAZ and GeoTIFF rasters (classes, cover height, vegetation density, ground surface type) | `data/out/…/laz/`, `*.tif` |
 | `uv run landcover sample` | draws points for manual labelling | `data/out/…/sample/` |
 | `uv run landcover sample-panels` | renders one image per sample point (top views + cross-sections) for labelling | `sample/panels/*.png` |
 | `uv run landcover evaluate-sample` | accuracy against your labels | `sample/sample_report.md` |
 
-`train` and `evaluate` accept `--scheme base|vendor` and `--features lidar|lidar+rgb`, so variants can be compared without editing the config.
+`train` and `evaluate` accept `--scheme base|vendor` and `--features lidar|lidar+rgb|lidar+nir|lidar+nir+s2`, so variants can be compared without editing the config.
 
 ## Development
 
@@ -105,15 +110,21 @@ The `evaluate` report measures **agreement with the vendor**, not truth. To get 
 
 Do not open `key_DO_NOT_OPEN.json` before labelling – it holds the model output and the vendor class of every sample point.
 
-## Other data
+## Other flights and areas
 
-Change `series` and `year` in `config.toml`. For this area the Geoportal has: `KRON86` 2011 and `EVRF2007` 2019, 2022, 2024 (12 pts/m²) and 2025 (20 pts/m², different tiling – new tile ids needed). Another area: change `bbox` and the tile lists; ids and file URLs are in `data/raw/…/index.csv` after the first `download`.
+Set `series`, `year` and, where one index year holds several flights, `product` in the config. For this part of Wrocław the Geoportal has: `KRON86` 2011; `EVRF2007` 2019 (April), 2022, 2024, and 2025 with two flights (March and August). Tile ids and file URLs are in `data/raw/…/index.csv` after the first `download`. Another area: change `bbox` and the tile lists.
 
-A model trained on one flight can be applied to another (a transfer test), but intensity is uncalibrated and differs between sensors – expect a drop, especially for water.
+Things that differ between flights and are handled or need care:
+
+- **Coordinates.** Older files are in PL-1992 (EPSG:2180), the 2025 files in PL-2000 (EPSG:2177). Points are converted to PL-1992 on read.
+- **Heights.** 2011 is in the Kronsztadt datum, later flights in EVRF2007. Height above ground is unaffected; comparing terrain between flights needs the offset removed.
+- **Coverage.** City flights stop at the city boundary; edge tiles can be slivers.
+- **Density.** 20 pts/m² in 2011, about 40 in March 2025, about 75 in August 2025. The largest tiles need most of 16 GB.
+- **Intensity** is uncalibrated and on a different scale in every flight, so a model trained on one flight should not be expected to transfer unchanged.
 
 ## Data source
 
-Point clouds are open data of the Polish Head Office of Geodesy and Cartography (GUGiK), served through [geoportal.gov.pl](https://www.geoportal.gov.pl/pl/dane/dane-pomiarowe-lidar/) free of charge and for any use. This repository contains no data: `landcover download` fetches the tiles listed in `config.toml` into `data/`, which is git-ignored.
+Point clouds are open data of the Polish Head Office of Geodesy and Cartography (GUGiK), served through [geoportal.gov.pl](https://www.geoportal.gov.pl/pl/dane/dane-pomiarowe-lidar/) free of charge and for any use. Orthophotos come from the same source. The yearly composite is built from Copernicus Sentinel-2 L2A scenes read from the Earth Search catalogue on AWS. This repository contains no data: `landcover download` fetches everything into `data/`, which is git-ignored.
 
 ## Limitations
 
@@ -121,6 +132,7 @@ Point clouds are open data of the Polish Head Office of Geodesy and Cartography 
 - A tile is processed with a 15 m margin from its neighbours; the outer edge of an area has no margin.
 - Intensity is raw (no range or angle correction), and the 2011 scan was flown on five days between 12 July and 6 August.
 - Ground filter parameters suit a flat valley; in mountains raise `slope`.
+- The ground surface types are a rule with conventional thresholds, not a validated classification, and they cannot separate paved from bare ground.
 - Point colour comes from photos of unknown exact date, which is why `lidar+rgb` is a separate feature set.
 
 ## License
