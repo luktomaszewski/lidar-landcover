@@ -30,8 +30,27 @@ Per-class values are F1.
 5. **Six classes: 91.4%.** 68% of all disagreement is ground ↔ low vegetation (5.8 of 8.6 pp), while high vegetation is at 0.993. The hard part is the 0–40 cm band, and it is a definition problem rather than a recognition problem.
 6. **Feature importance**: height above ground dominates (F1 drop 0.24), then the share of multi-return pulses in a 4 m cell (0.08), height above the local terrain minimum (0.04) and mean intensity (0.02). The neighbourhood-geometry features (planarity etc.) contribute nothing measurable – and they are the most expensive step. Caveat: one tile, and permutation importance understates correlated features.
 
+## Accuracy against an independent check sample
+
+300 points drawn at random from the validation area, 75 per predicted class, labelled blind from rendered cross-sections (`landcover sample-panels`) – without the model output or the vendor class. Labelling was done by an AI model (Claude Opus) reading the images, not by a person and not in the field; 56 labels were marked low-confidence and 1 point could not be assigned. Estimators: Olofsson et al. (2014).
+
+Overall accuracy: **97.9% ± 2.1** (95%, n = 299).
+
+| class | precision | recall | estimated share of points |
+|---|---|---|---|
+| ground_low_cover | 98.7 ± 2.6 | 98.1 ± 2.0 | 62.6% |
+| vegetation | 97.3 ± 3.7 | 97.6 ± 4.5 | 35.4% |
+| building | 95.9 ± 4.5 | 100 (no misses found) | 1.9% |
+| water | 22.7 ± 9.5 | 100 (no misses found) | 0.1% |
+
+- The figure matches the agreement with the vendor (97.2%), so that agreement was not hiding a large error.
+- **Water is over-predicted about fourfold**: of 75 points the model called water, 17 are water and 58 are plain ground (fields, tracks, yards, ground under crops).
+- "No misses found" for building and water means none turned up among the 150 points sampled from the two large strata; with these sample sizes a few percent of missed points cannot be excluded.
+- The vendor classification agrees with the same labels on 96.3% of points (plain share of the sample), i.e. it is not measurably better than the model.
+- On the 244 high-confidence labels alone accuracy is 99.7%; that is an upper bound, because it drops exactly the hard cases.
+
 ## Not yet known
 
-- Real accuracy. The 300-point check sample is drawn (`data/out/KRON86_2011/sample/to_label.csv`) but not labelled; until it is, every number here is agreement with a vendor product of unknown quality.
+- Whether a human labeller agrees with the AI labels; a spot check of 30-40 points would tell.
 - How the model transfers to the 2019, 2022, 2024 and 2025 flights of the same area.
 - Whether dropping the geometry features changes anything (it should make processing several times faster).

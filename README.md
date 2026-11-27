@@ -23,6 +23,7 @@ Or step by step (`make <step>` does the same):
 | `uv run landcover evaluate` | classifies both areas, reports agreement with the vendor | `data/out/…/report_*.md` |
 | `uv run landcover products` | classified LAZ and GeoTIFF rasters | `data/out/…/laz/`, `*.tif` |
 | `uv run landcover sample` | draws points for manual labelling | `data/out/…/sample/` |
+| `uv run landcover sample-panels` | renders one image per sample point (top views + cross-sections) for labelling | `sample/panels/*.png` |
 | `uv run landcover evaluate-sample` | accuracy against your labels | `sample/sample_report.md` |
 
 `train` and `evaluate` accept `--scheme base|vendor` and `--features lidar|lidar+rgb`, so variants can be compared without editing the config.
@@ -82,8 +83,8 @@ LAZ (GUGiK) ──► ground filter (ground.py) ──► height above ground
 The `evaluate` report measures **agreement with the vendor**, not truth. To get real accuracy:
 
 1. `uv run landcover sample` – writes `to_label.csv` and `.geojson` (300 points, 75 per predicted class, shuffled, no hints).
-2. In QGIS load `to_label.geojson`, the classified cloud from `laz/` and an orthophoto (Geoportal WMS). For each point fill the `label` column with one of the class names, or leave it empty if you cannot tell. A cross-section through the cloud at the point usually settles it.
-3. Copy the labels into `to_label.csv` and run `uv run landcover evaluate-sample`.
+2. `uv run landcover sample-panels` – one image per point with two top views and two cross-sections, drawn from the raw cloud only. For each point fill the `label` column of `to_label.csv` with one of the class names, or leave it empty if you cannot tell. (`to_label.geojson` is there if you prefer to look in QGIS.)
+3. Run `uv run landcover evaluate-sample`.
 
 Do not open `key_DO_NOT_OPEN.json` before labelling – it holds the model output and the vendor class of every sample point.
 

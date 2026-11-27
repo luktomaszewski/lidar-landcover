@@ -21,6 +21,8 @@ def main() -> None:
             p.add_argument("--every", type=int, default=1, help="classify only every n-th point (quick comparison)")
     p = sub.add_parser("sample", help="draw points for manual labelling")
     p.add_argument("--per-class", type=int, default=75)
+    p = sub.add_parser("sample-panels", help="render an image per sample point for labelling")
+    p.add_argument("--ids", type=int, nargs="*", help="only these point ids")
     sub.add_parser("evaluate-sample", help="accuracy against the manually labelled sample")
     p = sub.add_parser("products", help="classified LAZ and GeoTIFF rasters")
     p.add_argument("--no-laz", action="store_true")
@@ -44,6 +46,9 @@ def main() -> None:
     if args.step == "sample":
         from .sample import draw_sample
         draw_sample(cfg, args.per_class)
+    if args.step == "sample-panels":
+        from .panels import render_panels
+        render_panels(cfg, only=args.ids)
     if args.step == "evaluate-sample":
         from .sample import evaluate_sample
         evaluate_sample(cfg)
