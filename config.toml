@@ -22,6 +22,10 @@ tiles = [
   "M-33-34-B-d-4-2-3-1", "M-33-34-B-d-4-2-3-2", "M-33-34-B-d-4-2-4-1",
 ]
 
+[ortho]                     # optional near-infrared orthophoto (features nir, ndvi, ndwi; feature set lidar+nir)
+year = 2015                 # 0 = do not use. CIR exists for this area for 2015, 2017, 2021, 2023, 2024, 2025
+color = "CIR"               # CIR bands are: near infrared, red, green
+
 [ground]                    # ground filter (simplified SMRF, Pingel et al. 2013)
 cell = 1.0                  # m
 max_window = 18.0           # m; largest object (building) the filter must remove
@@ -36,7 +40,7 @@ geometry_min_height = 0.3   # m; neighbourhood geometry is computed only above t
 
 [model]
 scheme = "base"             # base | vendor  (see src/landcover/classes.py)
-feature_set = "lidar"       # lidar | lidar+rgb
+feature_set = "lidar"       # lidar | lidar+rgb | lidar+nir
 points_per_class = 400000   # training points sampled per class
 trees = 100                 # boosting rounds (one tree per class each); 300 gave the same accuracy at 3x the prediction time
 learning_rate = 0.2

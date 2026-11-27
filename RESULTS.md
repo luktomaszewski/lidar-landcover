@@ -58,6 +58,20 @@ Overall accuracy: **98.0% ± 2.1** (95%, n = 299).
 - The vendor classification agrees with the same labels on 96.3% of points (plain share of the sample), i.e. it is not measurably better than the model.
 - On the 244 high-confidence labels alone accuracy is 99.7%; that is an upper bound, because it drops exactly the hard cases.
 
+## Near-infrared orthophoto (2015) as extra features
+
+Feature set `lidar+nir` adds near-infrared brightness, NDVI and NDWI from a colour-infrared orthophoto. The closest available year is 2015, four years after the scan.
+
+| | lidar | lidar + NIR (2015) |
+|---|---|---|
+| check sample, overall | 98.0% ± 2.1 | 98.5% ± 1.9 |
+| building precision | 95.9 ± 4.6 | 97.3 ± 3.8 |
+| vegetation precision | 97.3 ± 3.7 | 98.7 ± 2.6 |
+| water precision | 28.0 ± 12.5 | 1.5 ± 2.9 |
+| water F1 vs vendor | 0.198 | 0.107 |
+
+No measurable gain for the main classes; water got worse. The likely reason, not verified: the training water is a gravel pit whose shoreline moved between 2011 and 2015, so vendor water labels from 2011 fall partly on land in the 2015 image. The test is confounded by the time gap and does not show whether near infrared helps when both data sets are from the same year.
+
 ## Not yet known
 
 - Whether a human labeller agrees with the AI labels; a spot check of 30-40 points would tell.

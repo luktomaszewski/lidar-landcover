@@ -69,10 +69,12 @@ def draw_sample(cfg: Config, per_class: int = 75, area: str = "validation") -> N
     print("allowed values in the 'label' column:", ", ".join(scheme.classes), "(or empty = cannot tell)")
 
 
-def _predictions_at(cfg: Config, scheme_name: str, points: dict[int, tuple[float, float, float]], area: str) -> dict[int, int]:
+def _predictions_at(
+    cfg: Config, scheme_name: str, feature_set: str, points: dict[int, tuple[float, float, float]], area: str
+) -> dict[int, int]:
     """Current model output at the sample points, found by matching coordinates in the processed tiles."""
     found: dict[int, int] = {}
-    pdir = pred_dir(cfg, scheme_name, cfg.feature_set)
+    pdir = pred_dir(cfg, scheme_name, feature_set)
     for tile in cfg.tiles(area):
         t = load_tile(cfg, tile)
         pred = np.load(pdir / f"{tile}.npy")
@@ -87,7 +89,7 @@ def _predictions_at(cfg: Config, scheme_name: str, points: dict[int, tuple[float
     return found
 
 
-def evaluate_sample(cfg: Config, area: str = "validation") -> str:
+def evaluate_sample(cfg: Config, area: str = "validation", feature_set: str | None = None) -> str:
     """Accuracy of the CURRENT model against the labelled sample. The sample may have been drawn with
     an earlier model: its strata and weights are kept, and ratio estimators handle the difference."""
     out = cfg.out_dir / "sample"
@@ -112,14 +114,15 @@ def evaluate_sample(cfg: Config, area: str = "validation") -> str:
             coords[int(row["id"])] = (float(row["x"]), float(row["y"]), float(row["z"]))
     if not labels:
         raise SystemExit("No labelled points - fill in the 'label' column of to_label.csv")
-    current = _predictions_at(cfg, scheme.name, coords, area)
+    feature_set = feature_set or cfg.feature_set
+    current = _predictions_at(cfg, scheme.name, feature_set, coords, area)
     ids = [pid for pid in labels if pid in current]
     est = stratified_ratio_estimate(
         np.array([stratum[i] for i in ids]), np.array(key["stratum_weights"]),
         np.array([current[i] for i in ids]), np.array([labels[i] for i in ids]), k)
     with_vendor = [i for i in ids if vendor[i] < k]
     agree_vendor = sum(vendor[i] == labels[i] for i in with_vendor)
-    lines = ["# Accuracy against the manual check sample", "",
+    lines = [f"# Accuracy against the manual check sample (features: {feature_set})", "",
              "Stratified estimators (Olofsson et al. 2014; ratio form after Stehman 2014).", "",
              f"Labelled points: {len(labels)}, matched to the current prediction: {len(ids)}, skipped (no label): {skipped}", "",
              f"Overall accuracy: **{100 * est.oa:.1f}% +/- {196 * est.oa_se:.1f}** (95%)", "",
@@ -132,6 +135,6 @@ def evaluate_sample(cfg: Config, area: str = "validation") -> str:
         lines += ["", (f"For comparison: the vendor classification agrees with the labels on {100 * agree_vendor / len(with_vendor):.1f}% "
                        f"of {len(with_vendor)} points (plain share of the sample, no stratum weights - indicative only).")]
     text = "\n".join(lines) + "\n"
-    (out / "sample_report.md").write_text(text)
+    (out / f"sample_report_{feature_set.replace('+', '_')}.md").write_text(text)
     print(text)
     return text

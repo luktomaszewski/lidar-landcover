@@ -4,6 +4,23 @@ Land-cover classification of airborne lidar point clouds on open GUGiK data. The
 
 Results of the run on the 2011 data are in `RESULTS.md`.
 
+## Findings so far
+
+From one site (two areas about 3 km apart in the Widawa valley, 2011 flight, 92 M points). Numbers are in `RESULTS.md`. Each point says what was measured and how far it can be trusted.
+
+1. **Ground, vegetation and buildings are classified reliably.** On an area the model never saw it agrees with the vendor classification on 97.2% of points and scores 98.0% ± 2.1 on a 300-point check sample labelled independently of both. *Caveat:* the check labels were made by an AI model reading rendered cross-sections, not by a person in the field; a human spot check is still outstanding.
+2. **The model is as good as the vendor product, not better.** The vendor classification agrees with the same check labels on 96.3% of points. The model learned from vendor labels, so matching them is the expected ceiling.
+3. **Water does not work.** Precision is about 28% ± 13: most points called water are flat, low ground. Water absorbs the beam and leaves few returns, and the model learned from a single lake. Two attempts to fix it failed: features based on data voids (23% → 28%, inside the noise) and a near-infrared orthophoto. *Caveat:* the orthophoto was taken four years after the scan and the training lake changed shape in between, so that test does not settle whether near infrared helps.
+4. **A single overall figure hides the difference between methods.** Four hand-set thresholds reach 96.0% agreement against 97.2% for the trained model, yet their building F1 is 0.53 against 0.93. With 63% of points in one class, only per-class figures are informative.
+5. **Ground versus low vegetation is a definition problem, not a recognition problem.** With the vendor's six classes, 68% of all disagreement falls between ground and "low vegetation" (anything up to 40 cm), while high vegetation reaches F1 0.99. That is why the default scheme merges the two.
+6. **Point colour adds nothing measurable** to the lidar features (+0.1 percentage points, within the confidence interval). *Caveat:* tested once, with earlier settings.
+7. **A simple ground filter is enough on flat terrain.** The 120-line filter finds 97.9–99.8% of the vendor's ground points per tile. Not tested on slopes.
+8. **Permutation importance can mislead.** It rated the neighbourhood-geometry features near zero, but removing them lowered building F1 from 0.93 to 0.91. Ablation is the check to trust.
+9. **Fewer trees cost nothing here.** 100 trees per class at a higher learning rate match 300 trees and predict about three times faster.
+10. **Check the timestamps, not the catalogue.** The "2011" scan was flown on five days between 12 July and 6 August, across harvest. The "2025" entry holds two separate flights, one in March and one in August. Season and date spread change what the same field or forest looks like.
+
+What these findings do not cover: other terrain, other sensors, transfer between flights, and accuracy against field truth.
+
 ## Running
 
 Requirements: [uv](https://docs.astral.sh/uv/) (installs the right Python and dependencies), about 10 GB of free disk, 16 GB RAM.
@@ -18,7 +35,7 @@ Or step by step (`make <step>` does the same):
 | Command | What it does | Output |
 |---|---|---|
 | `uv run landcover download` | downloads LAZ tiles from the Geoportal | `data/raw/` |
-| `uv run landcover process` | ground filter, height above ground, 36 features per point | `data/work/` |
+| `uv run landcover process` | ground filter, height above ground, 39 features per point (31 used by the default model) | `data/work/` |
 | `uv run landcover train` | trains the classifier on the training area | `data/out/…/model_*.joblib` |
 | `uv run landcover evaluate` | classifies both areas, reports agreement with the vendor | `data/out/…/report_*.md` |
 | `uv run landcover products` | classified LAZ and GeoTIFF rasters | `data/out/…/laz/`, `*.tif` |

@@ -23,6 +23,8 @@ class Config:
     year: int
     bbox: tuple[float, float, float, float]
     areas: dict[str, tuple[str, ...]]
+    ortho_year: int
+    ortho_color: str
     ground: GroundParams
     k_neighbors: int
     buffer: float
@@ -50,6 +52,10 @@ class Config:
     def out_dir(self) -> Path:
         return self.data_dir / "out" / self._run
 
+    @property
+    def ortho_dir(self) -> Path | None:
+        return self.data_dir / "raw" / f"ortho_{self.ortho_color}_{self.ortho_year}" if self.ortho_year else None
+
     def tiles(self, area: str) -> tuple[str, ...]:
         return self.areas[area]
 
@@ -62,6 +68,7 @@ def load_config(path: str | Path = "config.toml") -> Config:
     with path.open("rb") as fh:
         raw = tomllib.load(fh)
     d, g, f, m = raw["data"], raw["ground"], raw["features"], raw["model"]
+    o = raw.get("ortho", {})
     root = path.parent
     return Config(
         root=root,
@@ -70,6 +77,8 @@ def load_config(path: str | Path = "config.toml") -> Config:
         year=int(d["year"]),
         bbox=tuple(d["bbox"]),
         areas={name: tuple(a["tiles"]) for name, a in raw["areas"].items()},
+        ortho_year=int(o.get("year", 0)),
+        ortho_color=str(o.get("color", "CIR")),
         ground=GroundParams(g["cell"], g["max_window"], g["slope"], g["threshold"], g["slope_scalar"]),
         k_neighbors=int(f["k_neighbors"]),
         buffer=float(f["buffer"]),

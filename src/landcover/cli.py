@@ -23,7 +23,8 @@ def main() -> None:
     p.add_argument("--per-class", type=int, default=75)
     p = sub.add_parser("sample-panels", help="render an image per sample point for labelling")
     p.add_argument("--ids", type=int, nargs="*", help="only these point ids")
-    sub.add_parser("evaluate-sample", help="accuracy against the manually labelled sample")
+    p = sub.add_parser("evaluate-sample", help="accuracy against the manually labelled sample")
+    p.add_argument("--features", help="feature set of the model to score (default: from config)")
     p = sub.add_parser("products", help="classified LAZ and GeoTIFF rasters")
     p.add_argument("--no-laz", action="store_true")
     sub.add_parser("all", help="download -> process -> train -> evaluate -> products")
@@ -51,7 +52,7 @@ def main() -> None:
         render_panels(cfg, only=args.ids)
     if args.step == "evaluate-sample":
         from .sample import evaluate_sample
-        evaluate_sample(cfg)
+        evaluate_sample(cfg, feature_set=args.features)
     if args.step in ("products", "all"):
         from .products import make_products
         make_products(cfg, write_laz=not getattr(args, "no_laz", False))

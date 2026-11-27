@@ -19,6 +19,11 @@ WFS = (
     "?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature"
     "&TYPENAMES=gugik:SkorowidzDanychPomiarowychLIDAR{year}&SRSNAME=EPSG:2180&BBOX={bbox},EPSG:2180"
 )
+ORTHO_WFS = (
+    "https://mapy.geoportal.gov.pl/wss/service/PZGIK/ORTO/WFS/Skorowidze"
+    "?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature"
+    "&TYPENAMES=gugik:SkorowidzOrtofomapy{year}&SRSNAME=EPSG:2180&BBOX={bbox},EPSG:2180"
+)
 FIELDS = ("godlo", "akt_rok", "char_przestrz", "uklad_h", "format", "nr_zglosz", "blad_sr_wys", "url_do_pobrania")
 
 
@@ -37,6 +42,36 @@ def fetch_index(cfg: Config) -> list[dict[str, str]]:
     return tiles
 
 
+def _fetch(url: str, target: Path) -> None:
+    tmp = target.with_suffix(target.suffix + ".part")
+    with urllib.request.urlopen(url, timeout=600) as resp, tmp.open("wb") as out:
+        shutil.copyfileobj(resp, out)
+    tmp.rename(target)
+
+
+def download_ortho(cfg: Config) -> list[Path]:
+    """Download orthophoto sheets of the configured year and colour that cover the bounding box."""
+    if cfg.ortho_dir is None:
+        return []
+    url = ORTHO_WFS.format(year=cfg.ortho_year, bbox=",".join(f"{v:.0f}" for v in cfg.bbox))
+    with urllib.request.urlopen(url, timeout=120) as resp:
+        xml = resp.read().decode("utf-8")
+    cfg.ortho_dir.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for member in xml.split("<wfs:member>")[1:]:
+        colour = re.search(r"<gugik:kolor>([^<]*)<", member)
+        link = re.search(r"<gugik:url_do_pobrania>([^<]*)<", member)
+        if not colour or not link or colour.group(1) != cfg.ortho_color:
+            continue
+        target = cfg.ortho_dir / link.group(1).rsplit("/", 1)[-1]
+        if not target.exists():
+            print(f"downloading orthophoto {target.name} ...", flush=True)
+            _fetch(link.group(1), target)
+        paths.append(target)
+    print(f"{len(paths)} orthophoto sheets in {cfg.ortho_dir}")
+    return paths
+
+
 def download(cfg: Config) -> list[Path]:
     """Download the tiles listed in config.toml. Files already present are left alone."""
     index = {row["godlo"]: row for row in fetch_index(cfg)}
@@ -52,10 +87,8 @@ def download(cfg: Config) -> list[Path]:
         target = cfg.raw_dir / f"{tile}.laz"
         if not target.exists():
             print(f"downloading {tile} ...", flush=True)
-            tmp = target.with_suffix(".part")
-            with urllib.request.urlopen(index[tile]["url_do_pobrania"], timeout=600) as resp, tmp.open("wb") as out:
-                shutil.copyfileobj(resp, out)
-            tmp.rename(target)
+            _fetch(index[tile]["url_do_pobrania"], target)
         paths.append(target)
     print(f"{len(paths)} tiles in {cfg.raw_dir}")
+    download_ortho(cfg)
     return paths

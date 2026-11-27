@@ -11,10 +11,16 @@ Three groups:
 - voids: water absorbs the beam, so it shows up mostly as cells WITHOUT returns. For every point:
   the share of empty cells around it and the distance to the nearest empty patch.
 RGB features are a separate group because colour in GUGiK data comes from photos, not the scanner.
+NIR features come from an optional colour-infrared orthophoto (bands: near infrared, red, green).
 """
 from __future__ import annotations
 
+import logging
+from pathlib import Path
+
 import numpy as np
+import rasterio
+from rasterio.windows import from_bounds
 from scipy import ndimage
 from scipy.spatial import ConvexHull, cKDTree
 
@@ -28,12 +34,14 @@ CELL4 = ["n4", "hag_max4", "hag_mean4", "hag_std4", "int_mean4", "multi4", "grou
 RELATIVE = ["int_rel", "depth_below_top", "dem_slope", "dem_rel"]
 VOID = ["void_frac", "void_dist"]
 RGB = ["red", "green", "blue", "exg", "brightness"]
+NIR = ["nir", "ndvi", "ndwi"]
 
 FEATURE_SETS: dict[str, list[str]] = {
     "lidar": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + VOID,
     "lidar+rgb": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + VOID + RGB,
+    "lidar+nir": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + VOID + NIR,
 }
-ALL = FEATURE_SETS["lidar+rgb"]
+ALL = FEATURE_SETS["lidar+rgb"] + NIR
 
 
 class CellStats:
@@ -117,8 +125,38 @@ def void_features(cloud: Cloud, valid: np.ndarray, dem: Grid, window: float = 15
     return frac[r, c].astype(np.float32), np.minimum(dist[r, c], max_dist).astype(np.float32)
 
 
+def ortho_features(x: np.ndarray, y: np.ndarray, ortho_dir: Path | None) -> dict[str, np.ndarray]:
+    """Near infrared, NDVI and NDWI at each point, read from colour-infrared orthophoto sheets.
+
+    Values are uncalibrated 8-bit numbers from JPEG-compressed files, so the indices are relative, not
+    physical reflectance ratios. Points not covered by any sheet get NaN (the classifier handles it).
+    """
+    nir = np.full(len(x), np.nan, dtype=np.float32)
+    red, green = nir.copy(), nir.copy()
+    if ortho_dir is not None and len(x):
+        logging.getLogger("rasterio").setLevel(logging.ERROR)
+        x0, x1, y0, y1 = x.min(), x.max(), y.min(), y.max()
+        for path in sorted(ortho_dir.glob("*.tif")):
+            with rasterio.open(path) as src:
+                b = src.bounds
+                if b.right < x0 or b.left > x1 or b.top < y0 or b.bottom > y1:
+                    continue
+                window = from_bounds(max(b.left, x0), max(b.bottom, y0), min(b.right, x1), min(b.top, y1), src.transform).round_offsets().round_lengths()
+                data = src.read((1, 2, 3), window=window)
+                transform = src.window_transform(window)
+            cols = ((x - transform.c) / transform.a).astype(np.int64)
+            rows = ((y - transform.f) / transform.e).astype(np.int64)
+            ok = (rows >= 0) & (rows < data.shape[1]) & (cols >= 0) & (cols < data.shape[2]) & np.isnan(nir)
+            nir[ok], red[ok], green[ok] = (data[i][rows[ok], cols[ok]] for i in range(3))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ndvi = (nir - red) / (nir + red)
+        ndwi = (green - nir) / (green + nir)
+    return {"nir": nir / 255.0, "ndvi": ndvi, "ndwi": ndwi}
+
+
 def compute_features(
-    cloud: Cloud, hag: np.ndarray, is_ground: np.ndarray, valid: np.ndarray, dem: Grid, k: int, geometry_min_height: float = 0.0
+    cloud: Cloud, hag: np.ndarray, is_ground: np.ndarray, valid: np.ndarray, dem: Grid, k: int,
+    geometry_min_height: float = 0.0, ortho_dir: Path | None = None,
 ) -> np.ndarray:
     """Feature matrix (float32) for `cloud.core` points. `valid` keeps noise out of neighbourhoods."""
     core = cloud.core
@@ -166,6 +204,7 @@ def compute_features(
     feats["dem_rel"] = rel.sample(cloud.x, cloud.y)
 
     feats["void_frac"], feats["void_dist"] = void_features(cloud, valid, dem)
+    feats.update(ortho_features(cloud.x, cloud.y, ortho_dir))
 
     # --- colour
     r, g, b = cloud.rgb[:, 0], cloud.rgb[:, 1], cloud.rgb[:, 2]
