@@ -83,6 +83,8 @@ def make_products(cfg: Config, write_laz: bool = True) -> None:
             code, surface = final_codes(cfg, t, np.load(preds / f"{tile}.npy"))
             if write_laz:
                 las = laspy.read(cfg.raw_dir / f"{tile}.laz")
+                if cfg.thin > 1:
+                    las.points = las.points[:: cfg.thin]
                 las.classification = code
                 las.write(cfg.out_dir / "laz" / f"{tile}.laz")
             ok = code != 7

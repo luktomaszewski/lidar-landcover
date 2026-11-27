@@ -163,4 +163,33 @@ Colour of the right date still adds nothing on its own. The gain comes from Sent
 
 ### Objects (March 2025, validation area)
 
-From the classified cloud: **227 buildings** (median height 4.2 m, 8.5 ha of footprint) with **2130 roof faces** fitted as planes (943 of them pitched more than 10 degrees), and **5204 trees** of 4 m or more (tops of the canopy height model, with crown radius and crown base height). About 9 faces per building is still more than single houses have: many "buildings" are several houses sharing one footprint. Not validated: no reference for either. Known weaknesses are listed in the README limitations.
+From the cloud classified with lidar + orthophoto + Sentinel-2 features: 287 building candidates, of which **274 buildings** pass the roof-likeness test (median height 4.8 m, 6.4 ha), with **1401 roof faces** fitted as planes (881 pitched more than 10 degrees), and **5442 trees** of 4 m or more.
+
+Buildings against reference maps (comparison only; "found" and "confirmed" = at least half the footprint covered):
+
+| reference | footprints | found by us | our objects confirmed | reference area covered | our area on a footprint |
+|---|---|---|---|---|---|
+| BDOT10k | 312 (3.85 ha) | 298 (96%) | 165 of 274 (60%) | 94% | 57% |
+| OpenStreetMap | 480 (4.19 ha) | 425 (89%) | 204 of 274 (74%) | 91% | 60% |
+
+- With the lidar-only model the same comparison gave 305 objects on 8.28 ha, 45-48% of it on a footprint: the better classifier removed a fifth of the drawn area without losing buildings.
+- We still draw about 1.6 times the mapped building area. Part of that is definition (roof edge with eaves on a 1 m grid versus wall outline), part is real excess; the split was not measured.
+- The roof-likeness test rejected 13 candidates: 11 not on any footprint, 2 real. One of the two is a palace ruin without a roof.
+
+### Land-cover map against BDOT10k (March 2025, validation area)
+
+Each row: where BDOT10k has the class, what our map shows (share of the row's area). Comparison only.
+
+| BDOT10k class | area | our map |
+|---|---|---|
+| building | 3.96 ha | building 92% |
+| forest | 44.6 ha | trees 90%, grassland 8% |
+| arable land | 75.6 ha | arable 73%, grassland 17%, trees 4% |
+| grassland | 61.1 ha | grassland 44%, trees 30%, arable 14%, shrubs 9% |
+| water | 2.15 ha | water 14%, trees 49%, arable 15%, grassland 12%, shrubs 11% |
+| paved road, centre strip | 1.39 ha | never-green ground 30%, arable 24%, grassland 20%, trees 11%, building 10%, water 4% |
+
+- Buildings and forest agree well with an independent source.
+- Half of the mapped water lies under tree crowns, and the map shows the top of what is there.
+- BDOT10k "grassland" includes meadows with trees and gardens, so the 30% trees in that row is not all error.
+- Paved roads are not recovered; a tenth of their centre strip is called building.

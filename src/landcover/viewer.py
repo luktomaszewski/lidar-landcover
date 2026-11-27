@@ -117,7 +117,8 @@ def tree_mesh(trees: list[dict], centre: tuple[float, float, float], limit: int,
     side = np.column_stack([i, j, i + n, j, j + n, i + n]).ravel()
     # crown profile: fraction of the crown depth -> fraction of the radius (bottom closed, widest below the middle)
     levels = np.array([0.0, 0.12, 0.38, 0.65, 0.86])
-    widths = np.array([0.30, 0.78, 1.00, 0.80, 0.45])
+    round_widths = np.array([0.30, 0.78, 1.00, 0.80, 0.45])             # broad crown
+    slim_widths = np.array([0.55, 1.00, 0.78, 0.50, 0.22])              # slender crown, widest low: conifers, poplars
     rings = len(levels)
     crown = np.concatenate([side + k * n for k in range(rings - 1)]
                            + [np.column_stack([i + (rings - 1) * n, j + (rings - 1) * n, np.full(n, rings * n)]).ravel(),      # cap
@@ -132,6 +133,7 @@ def tree_mesh(trees: list[dict], centre: tuple[float, float, float], limit: int,
         base = float(np.clip(t["crown_base"] if t["crown_base"] > 0 else 0.35 * h, 0.2 * h, 0.6 * h))
         r = float(np.clip(t["crown_radius"], 1.2, 0.6 * h))                # a crown wider than the tree is tall is two trees
         depth = h - base
+        widths = slim_widths if r / h < 0.2 else round_widths
         body = [ring(x, y, r * w, ground + base + depth * lv) for lv, w in zip(levels, widths, strict=True)]
         tint = 0.8 + 0.35 * rng.random()
         colour = tuple(int(np.clip(c * tint, 0, 255)) for c in TREE_COLOUR)

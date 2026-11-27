@@ -35,6 +35,9 @@ pixel = 0.25                # m; 2025 also has 0.05 m sheets, far larger than ne
 year = 2025                 # 0 = do not use; data exist from mid-2015
 max_cloud = 60              # skip scenes with more cloud than this (percent of the whole scene)
 
+[reference]                 # used ONLY to compare results (check-buildings, check-cover), never as model input
+bdot_teryt = "0264"         # BDOT10k package to download: 4-digit county code (0264 = Wroclaw)
+
 [ground]                    # ground filter (simplified SMRF, Pingel et al. 2013)
 cell = 1.0                  # m
 max_window = 18.0           # m; largest object (building) the filter must remove
@@ -49,7 +52,7 @@ geometry_min_height = 0.3   # m; neighbourhood geometry is computed only above t
 
 [model]
 scheme = "base"             # base | vendor  (see src/landcover/classes.py)
-feature_set = "lidar"       # lidar | lidar+rgb | lidar+nir | lidar+nir+s2
+feature_set = "lidar+nir+s2"  # lidar | lidar+rgb | lidar+nir | lidar+nir+s2 | lidar+rgb+s2
 points_per_class = 400000   # training points sampled per class
 trees = 100                 # boosting rounds (one tree per class each); 300 gave the same accuracy at 3x the prediction time
 learning_rate = 0.2

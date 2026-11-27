@@ -22,6 +22,7 @@ class Config:
     series: str
     year: int
     product: str
+    thin: int
     bbox: tuple[float, float, float, float]
     areas: dict[str, tuple[str, ...]]
     ortho_year: int
@@ -29,6 +30,7 @@ class Config:
     ortho_pixel: float
     sentinel_year: int
     sentinel_max_cloud: float
+    bdot_teryt: str
     ground: GroundParams
     k_neighbors: int
     buffer: float
@@ -81,6 +83,7 @@ def load_config(path: str | Path = "config.toml") -> Config:
         series=d["series"],
         year=int(d["year"]),
         product=str(d.get("product", "")),
+        thin=max(int(d.get("thin", 1)), 1),
         bbox=tuple(d["bbox"]),
         areas={name: tuple(a["tiles"]) for name, a in raw["areas"].items()},
         ortho_year=int(o.get("year", 0)),
@@ -88,6 +91,7 @@ def load_config(path: str | Path = "config.toml") -> Config:
         ortho_pixel=float(o.get("pixel", 0.0)),
         sentinel_year=int(s.get("year", 0)),
         sentinel_max_cloud=float(s.get("max_cloud", 60)),
+        bdot_teryt=str(raw.get("reference", {}).get("bdot_teryt", "")),
         ground=GroundParams(g["cell"], g["max_window"], g["slope"], g["threshold"], g["slope_scalar"]),
         k_neighbors=int(f["k_neighbors"]),
         buffer=float(f["buffer"]),

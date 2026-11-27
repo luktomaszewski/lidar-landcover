@@ -35,7 +35,9 @@ class Cloud:
         return Cloud(*(getattr(self, f)[mask] for f in self.__dataclass_fields__))
 
 
-def _to_cloud(las: laspy.LasData, core: bool) -> Cloud:
+def _to_cloud(las: laspy.LasData, core: bool, thin: int = 1) -> Cloud:
+    if thin > 1:
+        las.points = las.points[::thin]
     n = len(las.points)
     if all(c in las.point_format.dimension_names for c in ("red", "green", "blue")):
         rgb = np.stack([np.asarray(las.red), np.asarray(las.green), np.asarray(las.blue)], axis=1).astype(np.float32)
@@ -74,19 +76,19 @@ def to_target(cloud: Cloud, epsg: int) -> Cloud:
     return cloud
 
 
-def read_tile(path: Path) -> Cloud:
+def read_tile(path: Path, thin: int = 1) -> Cloud:
     las = laspy.read(path)
-    return to_target(_to_cloud(las, core=True), source_epsg(las.header))
+    return to_target(_to_cloud(las, core=True, thin=thin), source_epsg(las.header))
 
 
-def read_with_buffer(path: Path, buffer: float) -> Cloud:
+def read_with_buffer(path: Path, buffer: float, thin: int = 1) -> Cloud:
     """The tile plus a strip of width `buffer` from neighbouring tiles found in the same directory.
 
     The margin keeps the ground filter and neighbourhood features from degrading at tile seams.
     """
     las = laspy.read(path)
     epsg = source_epsg(las.header)
-    main = _to_cloud(las, core=True)          # neighbours are selected in the files' own coordinates
+    main = _to_cloud(las, core=True, thin=thin)   # neighbours are selected in the files' own coordinates
     x0, x1, y0, y1 = main.x.min() - buffer, main.x.max() + buffer, main.y.min() - buffer, main.y.max() + buffer
     parts = [main]
     for other in sorted(path.parent.glob("*.laz")):
@@ -96,7 +98,7 @@ def read_with_buffer(path: Path, buffer: float) -> Cloud:
             h = reader.header
             if h.maxs[0] < x0 or h.mins[0] > x1 or h.maxs[1] < y0 or h.mins[1] > y1:
                 continue
-        nb = _to_cloud(laspy.read(other), core=False)
+        nb = _to_cloud(laspy.read(other), core=False, thin=thin)
         keep = (nb.x >= x0) & (nb.x <= x1) & (nb.y >= y0) & (nb.y <= y1)
         if keep.any():
             parts.append(nb.subset(keep))

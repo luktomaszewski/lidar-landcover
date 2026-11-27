@@ -17,7 +17,7 @@ from .sentinel import composite_path
 
 def process_tile(cfg: Config, tile: str) -> dict[str, Any]:
     t0 = time.time()
-    cloud = read_with_buffer(cfg.raw_dir / f"{tile}.laz", cfg.buffer)
+    cloud = read_with_buffer(cfg.raw_dir / f"{tile}.laz", cfg.buffer, cfg.thin)
     last = cloud.return_number == cloud.num_returns
     is_ground, low_noise, hag, dem = classify_ground(cloud.x, cloud.y, cloud.z, last, cfg.ground)
     high_noise = hag > 80.0                       # birds, clouds; nothing in this valley grows that tall

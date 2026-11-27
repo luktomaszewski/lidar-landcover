@@ -31,6 +31,9 @@ pixel = 0.5                 # m
 year = 0                 # 0 = do not use; data exist from mid-2015
 max_cloud = 60              # skip scenes with more cloud than this (percent of the whole scene)
 
+[reference]                 # used ONLY to compare results (check-buildings, check-cover), never as model input
+bdot_teryt = "0264"         # BDOT10k package to download: 4-digit county code (0264 = Wroclaw)
+
 [ground]                    # ground filter (simplified SMRF, Pingel et al. 2013)
 cell = 1.0                  # m
 max_window = 18.0           # m; largest object (building) the filter must remove

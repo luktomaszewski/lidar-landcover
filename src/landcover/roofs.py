@@ -94,9 +94,57 @@ def _merge_similar(planes: list[np.ndarray], u: np.ndarray, v: np.ndarray, z: np
     return planes
 
 
+def _absorb_small(label: np.ndarray, footprint: np.ndarray, n_planes: int) -> np.ndarray:
+    """Patches too small to be a roof face are absorbed by the face next to them."""
+    label = label.copy()
+    for k in range(1, n_planes + 1):
+        patches, n = ndimage.label(label == k)
+        if n:
+            sizes = np.bincount(patches.ravel())
+            label[np.isin(patches, np.flatnonzero(sizes < MIN_FACE_CELLS)[1:])] = 0
+    if (label > 0).any():
+        label = np.where(footprint, fill_nearest(label, label == 0), 0).astype(np.int32)
+    return label
+
+
+def _straighten_ridges(label: np.ndarray, planes: list[np.ndarray], u0: float, v1: float, reach: int = 6) -> np.ndarray:
+    """Where two neighbouring faces are planes that cross (a ridge, hip or valley), move their common
+    border onto the line where the planes meet. The border from the cell-by-cell assignment is ragged
+    and leaves steps between the faces; the intersection line is straight and leaves none.
+    Faces at different levels (a step, not a crossing) keep the border found in the data.
+    """
+    label = label.copy()
+    rows, cols = np.mgrid[0 : label.shape[0], 0 : label.shape[1]]
+    cu, cv = u0 + (cols + 0.5) * CELL, v1 - (rows + 0.5) * CELL
+    heights = [p[0] * cu + p[1] * cv + p[2] for p in planes]
+    near = [ndimage.binary_dilation(label == k + 1, iterations=reach) for k in range(len(planes))]
+    for i in range(len(planes)):
+        for j in range(i + 1, len(planes)):
+            is_i, is_j = label == i + 1, label == j + 1
+            zone = (is_i & near[j]) | (is_j & near[i])
+            if zone.sum() < 8:
+                continue
+            diff = (heights[i] - heights[j])[zone]
+            own_i = is_i[zone]
+            if not ((diff > 0).any() and (diff < 0).any()) or own_i.all() or not own_i.any():
+                continue                                             # the planes do not cross here
+            side_i, side_j = np.median(np.sign(diff[own_i])), np.median(np.sign(diff[~own_i]))
+            if side_i == 0 or side_i == side_j:
+                continue                                             # no consistent side: leave as found
+            label[zone] = np.where(np.sign(diff) == side_i, i + 1, j + 1)
+    return label
+
+
 def model_roof(x: np.ndarray, y: np.ndarray, hag: np.ndarray, rgb: np.ndarray, polygon: shapely.Polygon,
-               rng: np.random.Generator) -> list[dict]:
-    """Roof faces of one building. Each face: polygon in map coordinates, plane, height at every vertex."""
+               rng: np.random.Generator) -> tuple[list[dict], dict[str, float]]:
+    """Roof faces of one building and how roof-like it is.
+
+    Each face: polygon in map coordinates, plane, height at every vertex. The quality numbers say what
+    share of the top surface lies on its face (`fit`), what share of the footprint has returns at all
+    (`coverage`) and how much footprint there is per face (`area_per_face`). Tree crowns mistaken for
+    a building score low on all three.
+    """
+    poor = {"fit": 0.0, "coverage": 0.0, "area_per_face": 0.0}
     box = np.array(polygon.minimum_rotated_rectangle.exterior.coords)
     edges = np.diff(box[:3], axis=0)
     long_edge = edges[np.argmax(np.hypot(edges[:, 0], edges[:, 1]))]
@@ -121,7 +169,7 @@ def model_roof(x: np.ndarray, y: np.ndarray, hag: np.ndarray, rgb: np.ndarray, p
     footprint = ndimage.binary_fill_holes(ndimage.binary_opening(ndimage.binary_closing(has, structure=np.ones((3, 3), bool)),
                                                                  structure=np.ones((3, 3), bool)))
     if footprint.sum() < MIN_FACE_CELLS:
-        return []
+        return [], poor
     # eaves and edges catch stray low points: lift cells far below their neighbourhood before fitting
     local = ndimage.median_filter(fill_nearest(top, ~has), size=5)
     top = np.where(has & (top < local - 1.0), local, top)
@@ -138,20 +186,15 @@ def model_roof(x: np.ndarray, y: np.ndarray, hag: np.ndarray, rgb: np.ndarray, p
     label = fill_nearest(label, label == 0)
     votes = np.stack([ndimage.uniform_filter((label == k + 1).astype(np.float32), size=7) for k in range(len(planes))])
     label = np.where(footprint, votes.argmax(axis=0) + 1, 0).astype(np.int32)
-    # patches too small to be a roof face are absorbed by the face next to them
-    for k in range(1, len(planes) + 1):
-        patches, n = ndimage.label(label == k)
-        if n:
-            sizes = np.bincount(patches.ravel())
-            label[np.isin(patches, np.flatnonzero(sizes < MIN_FACE_CELLS)[1:])] = 0
-    if (label > 0).any():
-        label = np.where(footprint, fill_nearest(label, label == 0), 0).astype(np.int32)
+    label = _absorb_small(label, footprint, len(planes))
+    label = _straighten_ridges(label, planes, u0, v1)
+    label = _absorb_small(label, footprint, len(planes))
 
     # groups of cells -> polygons in the building frame; simplified together so shared edges stay shared
     transform = Affine(CELL, 0, u0, 0, -CELL, v1)
     parts = [(shape(geom), int(value)) for geom, value in features.shapes(label, mask=label > 0, transform=transform, connectivity=4)]
     if not parts:
-        return []
+        return [], poor
     simplified = shapely.coverage_simplify(np.array([g for g, _ in parts]), SIMPLIFY)
     faces = []
     for geom, (_, k) in zip(simplified, parts, strict=True):
@@ -172,4 +215,11 @@ def model_roof(x: np.ndarray, y: np.ndarray, hag: np.ndarray, rgb: np.ndarray, p
         aspect = float(np.degrees(np.arctan2(-gx, -gy)) % 360) if slope > 3 else -1.0
         faces.append({"ring": ring, "triangles": triangles, "slope": round(slope, 1), "aspect": round(aspect, 0),
                       "area": round(float(geom.area), 1), "rgb": [int(val) for val in face_rgb]})
-    return faces
+    measured = has & footprint & (label > 0)
+    mr, mc = np.nonzero(measured)
+    mu, mv = u0 + (mc + 0.5) * CELL, v1 - (mr + 0.5) * CELL
+    own = np.array(planes)[label[mr, mc] - 1]
+    fit = float(np.mean(np.abs(own[:, 0] * mu + own[:, 1] * mv + own[:, 2] - top[mr, mc]) < 2 * INLIER)) if len(mr) else 0.0
+    quality = {"fit": round(fit, 3), "coverage": round(float((has & footprint).sum() / footprint.sum()), 3),
+               "area_per_face": round(float(footprint.sum() * CELL * CELL / max(len(faces), 1)), 1)}
+    return faces, quality

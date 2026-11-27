@@ -34,6 +34,7 @@ CELL = 1.0
 MIN_BUILDING_AREA = 25.0     # m2
 MIN_BUILDING_WIDTH = 4.0     # m: narrower groups are fences, embankment edges, vehicles
 MIN_BUILDING_HEIGHT = 2.5    # m
+MIN_ROOF_FIT = 0.6           # share of the top surface that must lie on its roof face; below this it is not a roof
 MIN_TREE_HEIGHT = 4.0        # m: lower woody vegetation stays in the map as shrubs, without a tree model
 TREE_WINDOW = 7              # cells: a tree top is the highest canopy cell within this window
 MAX_CROWN_RADIUS = 8.0       # m
@@ -126,11 +127,34 @@ def make_grids(p: AreaPoints) -> Grids:
                  crown_base)
 
 
+SPLIT_CORE = 2.5             # m: a building's core is everything at least this far inside its outline
+
+
+def _split_buildings(mask: np.ndarray) -> np.ndarray:
+    """Label buildings, cutting apart those that touch only through a narrow link (annexe, fence, eaves).
+
+    Each connected group is split around its cores - the parts well inside the outline. Cells outside
+    a core go to the nearest core of the same group. A group too slim to have a core stays whole.
+    """
+    groups, _ = ndimage.label(mask)
+    cores, n_cores = ndimage.label(ndimage.distance_transform_edt(mask) * CELL >= SPLIT_CORE)
+    group_has_core = np.zeros(int(groups.max()) + 1, dtype=bool)
+    group_has_core[np.unique(groups[cores > 0])] = True
+    markers = np.where(cores > 0, cores, 0)
+    markers = np.where((markers == 0) & mask & ~group_has_core[groups], n_cores + groups, markers)   # slim groups: one marker each
+    nearest = ndimage.distance_transform_edt(markers == 0, return_distances=False, return_indices=True)
+    spread = markers[tuple(nearest)]
+    same_group = groups[tuple(nearest)] == groups
+    labels = np.where(mask & same_group, spread, np.where(mask, n_cores + groups, 0))
+    _, compact = np.unique(labels, return_inverse=True)                 # labels 0..n without gaps
+    return compact.reshape(labels.shape).astype(np.int32)
+
+
 def find_buildings(g: Grids) -> tuple[list[dict], np.ndarray]:
     """Building blocks and the label grid they were cut from (labels are stored in each block)."""
     mask = g.building_count >= 3
     mask = ndimage.binary_opening(ndimage.binary_closing(mask, structure=np.ones((3, 3), bool)), structure=np.ones((3, 3), bool))
-    labels, _ = ndimage.label(mask)
+    labels = _split_buildings(mask)
     transform = from_origin(g.x0, g.y1, CELL, CELL)
     buildings = []
     for geometry, value in features.shapes(labels.astype(np.int32), mask=mask, transform=transform):
@@ -158,11 +182,26 @@ def find_trees(g: Grids) -> list[dict]:
     rows, cols = np.nonzero(tops)
     if not len(rows):
         return []
+    # a big crown has several bumps: drop a top if a taller one stands closer than a crown of its size allows
+    height = g.canopy[rows, cols]
+    order = np.argsort(-height)
+    rows, cols, height = rows[order], cols[order], height[order]
+    tree = cKDTree(np.column_stack([rows, cols]))
+    keep = np.ones(len(rows), dtype=bool)
+    for i in range(len(rows)):
+        if keep[i]:
+            for j in tree.query_ball_point([rows[i], cols[i]], (1.5 + 0.12 * height[i]) / CELL):
+                if j > i:
+                    keep[j] = False
+    rows, cols = rows[keep], cols[keep]
     # crown radius: canopy cells are assigned to the nearest top; radius of a circle of that area
     crows, ccols = np.nonzero(g.canopy >= 2.0)
     _, nearest = cKDTree(np.column_stack([rows, cols])).query(np.column_stack([crows, ccols]))
     area = np.bincount(nearest, minlength=len(rows)) * CELL * CELL
     radius = np.clip(np.sqrt(area / np.pi), 1.0, MAX_CROWN_RADIUS)
+    if len(rows) > 1:                                                    # crowns of neighbours may touch, not swallow each other
+        spacing, _ = cKDTree(np.column_stack([rows, cols])).query(np.column_stack([rows, cols]), k=2)
+        radius = np.minimum(radius, np.maximum(0.65 * spacing[:, 1] * CELL, 1.0))
     # crown base: typical lowest tree return among the cells of this crown
     has_base = g.crown_base[crows, ccols] > 0
     order = np.argsort(nearest[has_base], kind="stable")
@@ -192,7 +231,8 @@ def add_roofs(p: AreaPoints, g: Grids, buildings: list[dict], labels: np.ndarray
         sel = index[lo:hi]
         # heights relative to the building's own ground level, so the roof is not tilted by sloping terrain
         height = p.z[sel] - b["ground"]
-        b["faces"] = model_roof(p.x[sel], p.y[sel], height, p.rgb[sel], b["polygon"], rng) if len(sel) >= 50 else []
+        b["faces"], b["quality"] = (model_roof(p.x[sel], p.y[sel], height, p.rgb[sel], b["polygon"], rng) if len(sel) >= 50
+                                    else ([], {"fit": 0.0, "coverage": 0.0, "area_per_face": 0.0}))
 
 
 def _geojson(path: Path, name: str, feats: list[dict]) -> None:
@@ -205,9 +245,14 @@ def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Gr
     grids = make_grids(points)
     (buildings, labels), trees = find_buildings(grids), find_trees(grids)
     add_roofs(points, grids, buildings, labels, cfg.seed)
+    # things classified as building whose top is not made of planes (tree clumps, mostly) are not modelled
+    candidates = len(buildings)
+    rejected = [b for b in buildings if b["quality"]["fit"] < MIN_ROOF_FIT or not b["faces"]]
+    buildings = [b for b in buildings if b["quality"]["fit"] >= MIN_ROOF_FIT and b["faces"]]
     _geojson(cfg.out_dir / f"{area}_buildings.geojson", "buildings", [
         {"type": "Feature", "geometry": shapely.geometry.mapping(b["polygon"]),
-         "properties": {"height": b["height"], "ground": b["ground"], "area": b["area"]}} for b in buildings])
+         "properties": {"height": b["height"], "ground": b["ground"], "area": b["area"], "roof_like": roof_like, **b["quality"]}}
+        for roof_like, group in ((True, buildings), (False, rejected)) for b in group])
     _geojson(cfg.out_dir / f"{area}_roofs.geojson", "roofs", [
         {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[[round(float(x), 2), round(float(y), 2), round(float(z + b["ground"]), 2)] for x, y, z in f["ring"]]]},
          "properties": {"building": i, "slope_deg": f["slope"], "aspect_deg": f["aspect"], "area": f["area"]}}
@@ -218,6 +263,7 @@ def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Gr
     heights = np.array([b["height"] for b in buildings]) if buildings else np.zeros(1)
     faces = [f for b in buildings for f in b["faces"]]
     pitched = sum(1 for f in faces if f["slope"] > 10)
+    print(f"{area}: {candidates} building candidates, {len(rejected)} rejected as not roof-like", flush=True)
     print(f"{area}: {len(buildings)} buildings (median height {np.median(heights):.1f} m, footprint {sum(b['area'] for b in buildings) / 1e4:.2f} ha, "
           f"{len(faces)} roof faces, {pitched} of them pitched), "
           f"{len(trees)} trees -> {cfg.out_dir}", flush=True)

@@ -22,6 +22,8 @@ Points 1-10 come from one site and one flight (two areas about 3 km apart in the
 11. **Seasonal satellite data helped where colour and a single infrared image did not.** On the March 2025 flight, adding a same-year colour-infrared orthophoto and a Sentinel-2 yearly composite raised agreement with the vendor from 97.6% to 99.3% and building precision from 71% to 93%. *Caveat:* measured against the vendor only, on every fifth point; no independent check sample exists for 2025 yet.
 12. **Ground can be split by how green it is over a year, but not into paved versus bare.** A rule on the Sentinel-2 composite separates never-green, seasonally green (arable) and permanently green (grassland) ground. Paved and bare soil return the laser equally and are both never green, and anything narrower than a 10 m pixel is lost. Finding sealed surfaces as "dark in near infrared" failed too: it caught 5 of 47 paved check points. On a 300-point check sample the rule is right 73.7% ± 5.4 of the time: ground under canopy is reliable (91% precision), field versus grassland is right about two times in three, and three quarters of paved or bare ground is missed. *Caveat:* thresholds are conventions (the distributions have no gaps), and more than half of the check labels were marked low-confidence by the AI labellers.
 
+13. **Reference maps show what a check against the vendor cannot.** Compared with BDOT10k and OpenStreetMap (used for comparison only, never as input), the buildings we model cover 94-96% of the mapped building area, but only 57-60% of our building area lies on a mapped footprint: almost nothing is missed and too much is drawn. Switching the objects from the lidar-only model to the one with orthophoto and Sentinel-2 features cut the drawn area by a fifth. Against BDOT10k the map agrees on 92% of building area and 90% of forest, on 73% of arable land, 44% of grassland, 14% of water and 30% of paved road centres. *Caveat:* neither map is ground truth; outlines there follow walls while ours follow roofs with their eaves, and BDOT10k classes describe land use as much as cover.
+
 What these findings do not cover: other terrain, other sensors, transfer between flights, and accuracy against field truth.
 
 ## Running
@@ -45,6 +47,7 @@ Or step by step (`make <step>` does the same):
 | `uv run landcover evaluate` | classifies both areas, reports agreement with the vendor | `data/out/…/report_*.md` |
 | `uv run landcover products` | classified LAZ; the land-cover map (GeoTIFF and a PNG with legend); rasters of classes, cover height, vegetation density and ground surface type | `data/out/…/laz/`, `*.tif`, `*_landcover.png` |
 | `uv run landcover objects` | buildings (outline + typical height), roof faces (3D polygons with slope and aspect) and single trees (position, height, crown radius, crown base) | `data/out/…/*_buildings.geojson`, `*_roofs.geojson`, `*_trees.geojson` |
+| `uv run landcover check-buildings`, `check-cover` | compare buildings with BDOT10k and OpenStreetMap footprints, and the land-cover map with BDOT10k classes | `data/out/…/*_vs_reference.md`, `*_vs_bdot.md` |
 | `uv run landcover viewer` | standalone 3D viewer: point cloud, terrain surface, building blocks and trees in one HTML file, no server; coloured by land cover or by the photo colours stored in the points | `data/out/…/*_viewer.html` |
 | `uv run landcover sample` | draws points for manual labelling | `data/out/…/sample/` |
 | `uv run landcover sample-panels` | renders one image per sample point (top views + cross-sections) for labelling | `sample/panels/*.png` |
@@ -144,6 +147,10 @@ Things that differ between flights and are handled or need care:
 - **Density.** 20 pts/m² in 2011, about 40 in March 2025, about 75 in August 2025. The largest tiles need most of 16 GB.
 - **Intensity** is uncalibrated and on a different scale in every flight, so a model trained on one flight should not be expected to transfer unchanged.
 
+## Reference maps are for comparison only
+
+BDOT10k (the national topographic database) and OpenStreetMap are downloaded by `check-buildings` and `check-cover` to compare results against. Nothing from them enters the features, the training labels or the outputs: the classification comes from the lidar cloud and from imagery (orthophoto, Sentinel-2) alone.
+
 ## Data source
 
 Point clouds are open data of the Polish Head Office of Geodesy and Cartography (GUGiK), served through [geoportal.gov.pl](https://www.geoportal.gov.pl/pl/dane/dane-pomiarowe-lidar/) free of charge and for any use. Orthophotos come from the same source. The yearly composite is built from Copernicus Sentinel-2 L2A scenes read from the Earth Search catalogue on AWS. This repository contains no data: `landcover download` fetches everything into `data/`, which is git-ignored.
@@ -154,7 +161,7 @@ Point clouds are open data of the Polish Head Office of Geodesy and Cartography 
 - A tile is processed with a 15 m margin from its neighbours; the outer edge of an area has no margin.
 - Intensity is raw (no range or angle correction), and the 2011 scan was flown on five days between 12 July and 6 August.
 - Ground filter parameters suit a flat valley; in mountains raise `slope`.
-- Buildings are modelled as flat roof faces fitted to the top surface of each building (RANSAC planes, outlines squared to the building axis) with walls to the ground. Plain gabled, hipped and flat roofs come out well; dormers, towers and roofs partly under trees are rough, neighbouring houses can share one footprint, and anything misclassified as building becomes an object. Trees are a trunk and a two-part crown from height, crown radius and crown base; counts in closed forest are approximate, and in a leaf-off scan crowns are bare branches. None of the objects have been checked against a reference.
+- Buildings are modelled as flat roof faces fitted to the top surface of each building (RANSAC planes, outlines squared to the building axis, face borders on the lines where planes meet) with walls to the ground. Plain gabled, hipped and flat roofs come out well; dormers, towers and roofs partly under trees are rough. Candidates whose top surface does not lie on planes (under 60% of it) are not modelled; on the validation area that removed 13 of 287, two of them real - one a roofless ruin. Outlines follow the roof edge and a 1 m grid, so they are larger than footprints on maps. Trees are a trunk and a rounded crown from height, crown radius and crown base; counts in closed forest are approximate, and in a leaf-off scan crowns are bare branches.
 - The ground surface types are a rule with conventional thresholds, about 74% accurate on a check sample, and they cannot separate paved from bare ground.
 - Point colour comes from photos of unknown exact date, which is why `lidar+rgb` is a separate feature set.
 
