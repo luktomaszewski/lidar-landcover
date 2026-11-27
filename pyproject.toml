@@ -1,0 +1,38 @@
+[project]
+name = "landcover"
+version = "0.1.0"
+description = "Land-cover classification of airborne lidar point clouds (open GUGiK data)"
+license = "MIT"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "laspy[lazrs]>=2.5",
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "scikit-learn>=1.5",
+    "rasterio>=1.4",
+    "joblib>=1.4",
+]
+
+[project.scripts]
+landcover = "landcover.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/landcover"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.mypy]
+python_version = "3.13"
+ignore_missing_imports = true
+check_untyped_defs = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

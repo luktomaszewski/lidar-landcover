@@ -1,0 +1,77 @@
+"""Load config.toml into immutable structures."""
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class GroundParams:
+    cell: float
+    max_window: float
+    slope: float
+    threshold: float
+    scalar: float
+
+
+@dataclass(frozen=True)
+class Config:
+    root: Path
+    data_dir: Path
+    series: str
+    year: int
+    bbox: tuple[float, float, float, float]
+    areas: dict[str, tuple[str, ...]]
+    ground: GroundParams
+    k_neighbors: int
+    buffer: float
+    scheme: str
+    feature_set: str
+    points_per_class: int
+    seed: int
+
+    @property
+    def _run(self) -> str:
+        return f"{self.series}_{self.year}"
+
+    @property
+    def raw_dir(self) -> Path:
+        return self.data_dir / "raw" / self._run
+
+    @property
+    def work_dir(self) -> Path:
+        return self.data_dir / "work" / self._run
+
+    @property
+    def out_dir(self) -> Path:
+        return self.data_dir / "out" / self._run
+
+    def tiles(self, area: str) -> tuple[str, ...]:
+        return self.areas[area]
+
+    def all_tiles(self) -> tuple[str, ...]:
+        return tuple(t for tiles in self.areas.values() for t in tiles)
+
+
+def load_config(path: str | Path = "config.toml") -> Config:
+    path = Path(path).resolve()
+    with path.open("rb") as fh:
+        raw = tomllib.load(fh)
+    d, g, f, m = raw["data"], raw["ground"], raw["features"], raw["model"]
+    root = path.parent
+    return Config(
+        root=root,
+        data_dir=(root / d["dir"]).resolve(),
+        series=d["series"],
+        year=int(d["year"]),
+        bbox=tuple(d["bbox"]),
+        areas={name: tuple(a["tiles"]) for name, a in raw["areas"].items()},
+        ground=GroundParams(g["cell"], g["max_window"], g["slope"], g["threshold"], g["slope_scalar"]),
+        k_neighbors=int(f["k_neighbors"]),
+        buffer=float(f["buffer"]),
+        scheme=m["scheme"],
+        feature_set=m["feature_set"],
+        points_per_class=int(m["points_per_class"]),
+        seed=int(m["seed"]),
+    )

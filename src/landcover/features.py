@@ -1,0 +1,155 @@
+"""Features describing every point of the cloud.
+
+Three groups:
+- per point: height above ground, intensity, return number and number of returns;
+- geometric, from the k nearest neighbours in 3D (eigenvalues of the covariance matrix,
+  Weinmann et al. 2015): is the neighbourhood flat (roof, ground), linear (wire, edge)
+  or scattered (tree crown);
+- contextual, from 1 m and 4 m grids: how many points, how high the cover reaches, what share
+  of pulses gave multiple returns and what share reached the ground (a tree lets pulses through,
+  a roof does not).
+RGB features are a separate group because colour in GUGiK data comes from photos, not the scanner.
+"""
+from __future__ import annotations
+
+import numpy as np
+from scipy import ndimage
+from scipy.spatial import cKDTree
+
+from .cloud import Cloud
+from .ground import Grid
+
+POINT = ["hag", "intensity", "return_number", "num_returns", "rel_return"]
+GEOMETRY = ["linearity", "planarity", "sphericity", "curvature", "verticality", "knn_radius", "knn_zstd"]
+CELL1 = ["n1", "hag_max1", "int_mean1", "int_range1", "multi1", "ground1"]
+CELL4 = ["n4", "hag_max4", "hag_mean4", "hag_std4", "int_mean4", "multi4", "ground4"]
+RELATIVE = ["int_rel", "depth_below_top", "dem_slope", "dem_rel"]
+RGB = ["red", "green", "blue", "exg", "brightness"]
+
+FEATURE_SETS: dict[str, list[str]] = {
+    "lidar": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE,
+    "lidar+rgb": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + RGB,
+}
+ALL = FEATURE_SETS["lidar+rgb"]
+
+
+class CellStats:
+    """Per-cell statistics computed by sorting (faster than ufunc.at)."""
+
+    def __init__(self, x: np.ndarray, y: np.ndarray, x0: float, y0: float, cell: float) -> None:
+        cols = ((x - x0) / cell).astype(np.int64)
+        rows = ((y - y0) / cell).astype(np.int64)
+        self.flat = rows * (int(cols.max()) + 1) + cols
+        self.order = np.argsort(self.flat, kind="stable")
+        sorted_flat = self.flat[self.order]
+        self.starts = np.flatnonzero(np.r_[True, sorted_flat[1:] != sorted_flat[:-1]])
+        self.counts = np.diff(np.r_[self.starts, len(sorted_flat)])
+        # group number of every point (in the original order)
+        group_sorted = np.repeat(np.arange(len(self.starts)), self.counts)
+        self.group = np.empty(len(x), dtype=np.int64)
+        self.group[self.order] = group_sorted
+
+    def count(self) -> np.ndarray:
+        return self.counts[self.group].astype(np.float32)
+
+    def reduce(self, values: np.ndarray, ufunc: np.ufunc) -> np.ndarray:
+        return ufunc.reduceat(values[self.order], self.starts)[self.group]
+
+    def mean(self, values: np.ndarray) -> np.ndarray:
+        sums = np.add.reduceat(values[self.order].astype(np.float64), self.starts)
+        return (sums / self.counts)[self.group]
+
+    def std(self, values: np.ndarray) -> np.ndarray:
+        v = values.astype(np.float64)
+        mean = self.mean(v)
+        return np.sqrt(np.maximum(self.mean((v - mean) ** 2), 0.0))
+
+
+def knn_geometry(xyz: np.ndarray, query: np.ndarray, k: int, chunk: int = 400_000) -> dict[str, np.ndarray]:
+    tree = cKDTree(xyz)
+    n = len(query)
+    out = {name: np.empty(n, dtype=np.float32) for name in GEOMETRY}
+    xyz32 = xyz.astype(np.float32)
+    for start in range(0, n, chunk):
+        sl = slice(start, min(start + chunk, n))
+        dist, idx = tree.query(query[sl], k=k, workers=-1)
+        nb = xyz32[idx]                                   # (m, k, 3)
+        centred = nb - nb.mean(axis=1, keepdims=True)
+        cov = np.einsum("mki,mkj->mij", centred, centred) / k
+        evals, evecs = np.linalg.eigh(cov.astype(np.float64))  # ascending: l3 <= l2 <= l1
+        l3, l2, l1 = (np.maximum(evals[:, i], 0.0) for i in range(3))
+        l1 = np.maximum(l1, 1e-9)
+        out["linearity"][sl] = (l1 - l2) / l1
+        out["planarity"][sl] = (l2 - l3) / l1
+        out["sphericity"][sl] = l3 / l1
+        out["curvature"][sl] = l3 / (l1 + l2 + l3)
+        out["verticality"][sl] = 1.0 - np.abs(evecs[:, 2, 0])   # z component of the normal
+        out["knn_radius"][sl] = dist[:, -1]
+        out["knn_zstd"][sl] = centred[:, :, 2].std(axis=1)
+    return out
+
+
+def compute_features(
+    cloud: Cloud, hag: np.ndarray, is_ground: np.ndarray, valid: np.ndarray, dem: Grid, k: int
+) -> np.ndarray:
+    """Feature matrix (float32) for `cloud.core` points. `valid` keeps noise out of neighbourhoods."""
+    core = cloud.core
+    feats: dict[str, np.ndarray] = {}
+
+    hag_c = np.clip(hag, -2.0, 80.0)
+    multi = (cloud.num_returns > 1).astype(np.float32)
+    feats["hag"] = hag_c
+    feats["intensity"] = cloud.intensity
+    feats["return_number"] = cloud.return_number.astype(np.float32)
+    feats["num_returns"] = cloud.num_returns.astype(np.float32)
+    feats["rel_return"] = cloud.return_number / np.maximum(cloud.num_returns, 1)
+
+    # --- 1 m and 4 m grids (computed on non-noise points, assigned to all)
+    v = valid
+    for cell, tag in ((1.0, "1"), (4.0, "4")):
+        stats = CellStats(cloud.x[v], cloud.y[v], dem.x0, dem.y0, cell)
+
+        def spread(values: np.ndarray, fill: float = 0.0) -> np.ndarray:
+            full = np.full(len(cloud), fill, dtype=np.float32)
+            full[v] = values
+            return full
+
+        feats["n" + tag] = spread(stats.count() / (cell * cell))
+        feats["hag_max" + tag] = spread(stats.reduce(hag_c[v], np.maximum))
+        feats["int_mean" + tag] = spread(stats.mean(cloud.intensity[v]))
+        feats["multi" + tag] = spread(stats.mean(multi[v]))
+        feats["ground" + tag] = spread(stats.mean(is_ground[v].astype(np.float32)))
+        if tag == "1":
+            rng = stats.reduce(cloud.intensity[v], np.maximum) - stats.reduce(cloud.intensity[v], np.minimum)
+            feats["int_range1"] = spread(rng)
+        else:
+            feats["hag_mean4"] = spread(stats.mean(hag_c[v]))
+            feats["hag_std4"] = spread(stats.std(hag_c[v]))
+
+    feats["int_rel"] = cloud.intensity - feats["int_mean4"]
+    feats["depth_below_top"] = feats["hag_max4"] - hag_c
+
+    # --- terrain: slope and height above the lowest spot within 25 m (water lies low and flat)
+    gy, gx = np.gradient(dem.values, dem.cell)
+    slope = Grid(dem.x0, dem.y0, dem.cell, np.hypot(gx, gy))
+    window = round(50.0 / dem.cell) | 1
+    rel = Grid(dem.x0, dem.y0, dem.cell, dem.values - ndimage.minimum_filter(dem.values, size=window, mode="nearest"))
+    feats["dem_slope"] = slope.sample(cloud.x, cloud.y)
+    feats["dem_rel"] = rel.sample(cloud.x, cloud.y)
+
+    # --- colour
+    r, g, b = cloud.rgb[:, 0], cloud.rgb[:, 1], cloud.rgb[:, 2]
+    total = r + g + b + 1e-6
+    feats["red"], feats["green"], feats["blue"] = r, g, b
+    feats["exg"] = (2 * g - r - b) / total          # excess green on chromatic coordinates
+    feats["brightness"] = total / 3.0
+
+    # --- neighbourhood geometry: build the tree on non-noise points, query the tile's own points
+    xyz = np.column_stack([cloud.x[v] - dem.x0, cloud.y[v] - dem.y0, cloud.z[v]])
+    query = np.column_stack([cloud.x[core] - dem.x0, cloud.y[core] - dem.y0, cloud.z[core]])
+    geometry = knn_geometry(xyz, query, k)
+
+    X = np.empty((int(core.sum()), len(ALL)), dtype=np.float32)
+    for j, name in enumerate(ALL):
+        X[:, j] = geometry[name] if name in geometry else np.asarray(feats[name], dtype=np.float32)[core]
+    return X
