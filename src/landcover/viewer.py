@@ -210,9 +210,9 @@ let photo = 0;
 const canvas = document.getElementById("c");
 const gl = canvas.getContext("webgl", {antialias: true});
 gl.getExtension("OES_element_index_uint"); gl.getExtension("OES_standard_derivatives");
-const vs = `attribute vec3 p; attribute float k; attribute vec3 ph; uniform mat4 m; uniform float size, zs, photo; uniform vec3 pal[9]; uniform float on[9]; varying vec3 col; varying float vis;
+const vs = `attribute vec3 p; attribute float k; attribute vec3 ph; uniform mat4 m; uniform float size, zs, photo; uniform vec3 pal[16]; uniform float on[16]; varying vec3 col; varying float vis;
   void main(){ int i = int(k + 0.5); vec3 c = vec3(1.0); float v = 0.0;
-    for (int j = 0; j < 9; j++) { if (j == i) { c = pal[j]; v = on[j]; } }
+    for (int j = 0; j < 16; j++) { if (j == i) { c = pal[j]; v = on[j]; } }
     col = mix(c, ph, photo); vis = v; gl_Position = m * vec4(p.x, p.y, p.z * zs, 1.0); gl_PointSize = v > 0.5 ? size : 0.0; }`;
 const fs = `precision mediump float; varying vec3 col; varying float vis; void main(){ if (vis < 0.5) discard; gl_FragColor = vec4(col, 1.0); }`;
 function shader(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -237,7 +237,7 @@ const layerBox = document.getElementById("layers");
 for (const item of [{key: "points", name: "point cloud"}, ...META.layers]) { if (!layers[item.key]) continue;
   const row = document.createElement("label"); row.className = "row"; row.innerHTML = `<input type="checkbox" checked><span>${item.name}</span>`;
   row.querySelector("input").onchange = e => { layers[item.key].on = e.target.checked; draw(); }; layerBox.appendChild(row); }
-const pal = new Float32Array(27).fill(1), on = new Float32Array(9).fill(0);
+const pal = new Float32Array(48).fill(1), on = new Float32Array(16).fill(0);
 document.getElementById("title").textContent = META.title + " – " + META.count.toLocaleString() + " points";
 const legend = document.getElementById("legend");
 for (const item of META.legend) {
