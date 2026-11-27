@@ -44,7 +44,7 @@ Or step by step (`make <step>` does the same):
 | `uv run landcover train` | trains the classifier on the training area | `data/out/…/model_*.joblib` |
 | `uv run landcover evaluate` | classifies both areas, reports agreement with the vendor | `data/out/…/report_*.md` |
 | `uv run landcover products` | classified LAZ; the land-cover map (GeoTIFF and a PNG with legend); rasters of classes, cover height, vegetation density and ground surface type | `data/out/…/laz/`, `*.tif`, `*_landcover.png` |
-| `uv run landcover objects` | building blocks (outline + height) and single trees (position, height, crown radius) | `data/out/…/*_buildings.geojson`, `*_trees.geojson` |
+| `uv run landcover objects` | buildings (outline + typical height) and single trees (position, height, crown radius, crown base) | `data/out/…/*_buildings.geojson`, `*_trees.geojson` |
 | `uv run landcover viewer` | standalone 3D viewer: point cloud, terrain surface, building blocks and trees in one HTML file, no server; coloured by land cover or by the photo colours stored in the points | `data/out/…/*_viewer.html` |
 | `uv run landcover sample` | draws points for manual labelling | `data/out/…/sample/` |
 | `uv run landcover sample-panels` | renders one image per sample point (top views + cross-sections) for labelling | `sample/panels/*.png` |
@@ -154,7 +154,7 @@ Point clouds are open data of the Polish Head Office of Geodesy and Cartography 
 - A tile is processed with a 15 m margin from its neighbours; the outer edge of an area has no margin.
 - Intensity is raw (no range or angle correction), and the 2011 scan was flown on five days between 12 July and 6 August.
 - Ground filter parameters suit a flat valley; in mountains raise `slope`.
-- Building blocks have flat roofs at the typical roof height; roof shapes are not modelled, neighbouring houses can merge into one block, and anything misclassified as building becomes a block. Tree counts in closed forest are approximate.
+- Buildings in the viewer are surfaces over the measured roof heights (0.5 m grid) with walls to the ground: slopes and extensions show, but outlines are stepped, neighbouring houses can merge, and anything misclassified as building becomes an object. The GeoJSON holds outlines with one typical height. Roof planes are not modelled. Trees are a trunk and a two-part crown from height, crown radius and crown base; counts in closed forest are approximate, and in a leaf-off scan crowns are bare branches.
 - The ground surface types are a rule with conventional thresholds, about 74% accurate on a check sample, and they cannot separate paved from bare ground.
 - Point colour comes from photos of unknown exact date, which is why `lidar+rgb` is a separate feature set.
 

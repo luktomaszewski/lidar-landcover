@@ -44,6 +44,7 @@ FEATURE_SETS: dict[str, list[str]] = {
     "lidar+rgb": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + VOID + RGB,
     "lidar+nir": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + VOID + NIR,
     "lidar+nir+s2": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + VOID + NIR + S2,
+    "lidar+rgb+s2": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + VOID + RGB + S2,
 }
 ALL = FEATURE_SETS["lidar+rgb"] + NIR + S2
 

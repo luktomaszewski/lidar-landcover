@@ -148,6 +148,19 @@ The classifier alone calls 1.6% of the validation points water, almost all of th
 
 The colour-infrared orthophoto showed asphalt roads as dark, non-vegetated strips, so "dark in near infrared and not water" was tried as a paved class. Against the surface check sample it found 5 of 47 points labelled paved: concrete, paving stones and gravel are bright. Dropped.
 
+### Point colour as features (March 2025)
+
+The colours stored in the points come from photos of the same early-spring date as the scan, unlike the summer orthophoto. Agreement with the vendor, validation area, every 5th point:
+
+| features | overall | building F1 |
+|---|---|---|
+| lidar | 97.6% | 0.816 |
+| lidar + point colour | 97.4% | 0.837 |
+| lidar + point colour + Sentinel-2 | 99.3% | 0.869 |
+| lidar + NIR orthophoto + Sentinel-2 | 99.3% | 0.915 |
+
+Colour of the right date still adds nothing on its own. The gain comes from Sentinel-2, and near infrared helps buildings more than colour does.
+
 ### Objects (March 2025, validation area)
 
-From the classified cloud: **227 building blocks** (median height 4.2 m, 8.5 ha of footprint) and **5935 trees** (tops of the canopy height model, with a crown radius). Not validated: no reference for either. Known weaknesses are listed in the README limitations.
+From the classified cloud: **227 buildings** (median height 4.2 m, 8.5 ha of footprint), drawn in the viewer with roof surfaces taken from the measured heights on a 0.5 m grid, and **5935 trees** (tops of the canopy height model, with crown radius and crown base height). Not validated: no reference for either. Known weaknesses are listed in the README limitations.

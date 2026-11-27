@@ -30,6 +30,7 @@ from .process import load_tile
 from .products import final_codes
 
 CELL = 1.0
+ROOF_CELL = 0.5              # m: roof surfaces are built on a finer grid than the rest
 MIN_BUILDING_AREA = 25.0     # m2
 MIN_BUILDING_WIDTH = 4.0     # m: narrower groups are fences, embankment edges, vehicles
 MIN_BUILDING_HEIGHT = 2.5    # m
@@ -78,6 +79,9 @@ class Grids:
     roof_rgb: np.ndarray       # mean photo colour of building points
     canopy_rgb: np.ndarray     # mean photo colour of tree points
     covered: np.ndarray        # False outside the data (the grid is the bounding box of an irregular area)
+    crown_base: np.ndarray     # lowest tree point above ground per cell (0 where none)
+    roof_fine: np.ndarray      # roof height above ground on the ROOF_CELL grid (0 outside buildings)
+    roof_fine_rgb: np.ndarray  # photo colour on the ROOF_CELL grid
 
     def xy(self, rows: np.ndarray, cols: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         return self.x0 + (cols + 0.5) * CELL, self.y1 - (rows + 0.5) * CELL
@@ -112,13 +116,34 @@ def make_grids(p: AreaPoints) -> Grids:
     votes = np.stack([np.bincount(flat[low & (p.cover == c)], minlength=size) for c in ground_codes])
     ground_cover = np.where(votes.sum(axis=0) > 0, np.array(ground_codes)[votes.argmax(axis=0)], 0).reshape(shape)
     ground_cover = fill_nearest(ground_cover, ground_cover == 0).astype(np.uint8)
+    crown = is_tree & (p.hag >= 1.0)
+    base = np.full(size, np.inf, dtype=np.float32)
+    np.minimum.at(base, flat[crown], p.hag[crown])
+    crown_base = np.where(np.isfinite(base), base, 0.0).reshape(shape)
+
+    # roofs on a finer grid: mean height of the building points per cell (the highest point would pick up
+    # aerials and overhanging branches), gaps closed from the nearest cell, spikes removed by a median
+    k = round(CELL / ROOF_CELL)
+    fshape = (shape[0] * k, shape[1] * k)
+    frows, fcols = ((y1 - p.y[is_building]) / ROOF_CELL).astype(np.int64), ((p.x[is_building] - x0) / ROOF_CELL).astype(np.int64)
+    fflat = np.clip(frows, 0, fshape[0] - 1) * fshape[1] + np.clip(fcols, 0, fshape[1] - 1)
+    fsize = fshape[0] * fshape[1]
+    n = np.maximum(np.bincount(fflat, minlength=fsize), 1)
+    roof_fine = (np.bincount(fflat, weights=p.hag[is_building], minlength=fsize) / n).reshape(fshape).astype(np.float32)
+    roof_fine_rgb = np.stack([np.bincount(fflat, weights=p.rgb[is_building, b], minlength=fsize) / n for b in range(3)], axis=-1).reshape(*fshape, 3)
+    has = roof_fine > 0
+    roof_fine = ndimage.median_filter(fill_nearest(roof_fine, ~has), size=5)        # defined everywhere; masked by the caller
+    roof_fine_rgb = np.stack([fill_nearest(roof_fine_rgb[..., b], ~has) for b in range(3)], axis=-1).astype(np.uint8)
+
     return Grids(x0, y1, shape, terrain, highest(is_tree), highest(is_building),
                  np.bincount(flat[is_building], minlength=size).reshape(shape), ground_cover,
                  mean_colour(low), mean_colour(is_building), mean_colour(is_tree),
-                 ndimage.binary_closing(np.bincount(flat, minlength=size).reshape(shape) > 0, structure=np.ones((9, 9), bool)))
+                 ndimage.binary_closing(np.bincount(flat, minlength=size).reshape(shape) > 0, structure=np.ones((9, 9), bool)),
+                 crown_base, roof_fine, roof_fine_rgb)
 
 
-def find_buildings(g: Grids) -> list[dict]:
+def find_buildings(g: Grids) -> tuple[list[dict], np.ndarray]:
+    """Building blocks and the label grid they were cut from (labels are stored in each block)."""
     mask = g.building_count >= 3
     mask = ndimage.binary_opening(ndimage.binary_closing(mask, structure=np.ones((3, 3), bool)), structure=np.ones((3, 3), bool))
     labels, _ = ndimage.label(mask)
@@ -138,9 +163,9 @@ def find_buildings(g: Grids) -> list[dict]:
         height = float(np.median(g.roof[cells & (g.roof > 0)])) if (cells & (g.roof > 0)).any() else 0.0
         if height < MIN_BUILDING_HEIGHT:
             continue
-        buildings.append({"polygon": polygon, "height": round(height, 2), "ground": round(float(np.median(g.terrain[cells])), 2),
+        buildings.append({"label": int(value), "polygon": polygon, "height": round(height, 2), "ground": round(float(np.median(g.terrain[cells])), 2),
                           "area": round(float(polygon.area), 1), "rgb": [int(v) for v in g.roof_rgb[cells].mean(axis=0)]})
-    return buildings
+    return buildings, labels
 
 
 def find_trees(g: Grids) -> list[dict]:
@@ -154,9 +179,17 @@ def find_trees(g: Grids) -> list[dict]:
     _, nearest = cKDTree(np.column_stack([rows, cols])).query(np.column_stack([crows, ccols]))
     area = np.bincount(nearest, minlength=len(rows)) * CELL * CELL
     radius = np.clip(np.sqrt(area / np.pi), 1.0, MAX_CROWN_RADIUS)
+    # crown base: typical lowest tree return among the cells of this crown
+    has_base = g.crown_base[crows, ccols] > 0
+    order = np.argsort(nearest[has_base], kind="stable")
+    owner, values = nearest[has_base][order], g.crown_base[crows, ccols][has_base][order]
+    starts = np.flatnonzero(np.r_[True, owner[1:] != owner[:-1]])
+    base = np.zeros(len(rows), dtype=np.float32)
+    base[owner[starts]] = [np.percentile(chunk, 25) for chunk in np.split(values, starts[1:])]
     x, y = g.xy(rows, cols)
     return [{"x": round(float(x[i]), 2), "y": round(float(y[i]), 2), "ground": round(float(g.terrain[rows[i], cols[i]]), 2),
              "height": round(float(g.canopy[rows[i], cols[i]]), 2), "crown_radius": round(float(radius[i]), 2),
+             "crown_base": round(float(min(base[i], 0.8 * g.canopy[rows[i], cols[i]])), 2),
              "rgb": [int(v) for v in g.canopy_rgb[rows[i], cols[i]]]} for i in range(len(rows))]
 
 
@@ -165,17 +198,17 @@ def _geojson(path: Path, name: str, feats: list[dict]) -> None:
                                 "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::2180"}}, "features": feats}))
 
 
-def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Grids, list[dict], list[dict]]:
+def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Grids, list[dict], list[dict], np.ndarray]:
     points = load_area(cfg, area)
     grids = make_grids(points)
-    buildings, trees = find_buildings(grids), find_trees(grids)
+    (buildings, labels), trees = find_buildings(grids), find_trees(grids)
     _geojson(cfg.out_dir / f"{area}_buildings.geojson", "buildings", [
         {"type": "Feature", "geometry": shapely.geometry.mapping(b["polygon"]),
          "properties": {"height": b["height"], "ground": b["ground"], "area": b["area"]}} for b in buildings])
     _geojson(cfg.out_dir / f"{area}_trees.geojson", "trees", [
         {"type": "Feature", "geometry": {"type": "Point", "coordinates": [t["x"], t["y"]]},
-         "properties": {"height": t["height"], "ground": t["ground"], "crown_radius": t["crown_radius"]}} for t in trees])
+         "properties": {"height": t["height"], "ground": t["ground"], "crown_radius": t["crown_radius"], "crown_base": t["crown_base"]}} for t in trees])
     heights = np.array([b["height"] for b in buildings]) if buildings else np.zeros(1)
     print(f"{area}: {len(buildings)} buildings (median height {np.median(heights):.1f} m, footprint {sum(b['area'] for b in buildings) / 1e4:.2f} ha), "
           f"{len(trees)} trees -> {cfg.out_dir}", flush=True)
-    return points, grids, buildings, trees
+    return points, grids, buildings, trees, labels
