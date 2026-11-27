@@ -127,3 +127,23 @@ Overall accuracy: **73.7% ± 5.4** (95%).
 - **Never green misses about three quarters of paved and bare ground.** What it flags is mostly right (43 of 75 sampled points are paved or bare), but roads and yards narrower than a 10 m pixel end up in the green types.
 - **Field versus grassland is right about two times in three**, and that is also where the labels themselves are least certain.
 - On the 142 high-confidence labels accuracy is 88.5% ± 5.6; an upper bound, since it drops the hard cases.
+
+### Water (March 2025)
+
+The classifier alone calls 1.6% of the validation points water, almost all of them wrongly (flat, low ground). Three things were tried on top of it; figures are against the vendor's water class, which is itself sparse (0.02% of validation points) and of unknown quality.
+
+| approach | vendor water found, training area (Odra, basins) | vendor water found, validation (Widawa) | non-water points called water, validation |
+|---|---|---|---|
+| classifier alone | 99.4% (trained there) | 70.0% | 1.61% |
+| rule: dark in near infrared, never green, weak return | 53.5% | 0.0% | 0.17% |
+| rule: weak return beside a data void, low in the terrain | 4.2% | 54.2% | 0.04% |
+| classifier, kept only beside a data void | 9.2% | 65.2% | 0.07% |
+| **classifier, kept beside a void or where never green (in use)** | 94.0% | 65.2% | 0.21% |
+
+- There are two kinds of water and no single cue covers both. A wide river and basins return the laser everywhere and are visible in imagery; a narrow river under trees is invisible in imagery (the summer crowns cover it) and shows in the leaf-off scan only as weak returns next to cells with no returns.
+- The check in use cuts wrongly flagged points about eightfold and keeps the wide water, but what still passes in the validation area is mostly not water: of six such points looked at, one was a river bank at the waterline and five were paved yards, an asphalt road and bare ground. "Never green" lets exactly those through.
+- The stricter void-only check would remove most of them at the cost of nine tenths of the wide water. Water is therefore still not solved; a check sample for water has not been made.
+
+### Sealed surfaces (not solved)
+
+The colour-infrared orthophoto showed asphalt roads as dark, non-vegetated strips, so "dark in near infrared and not water" was tried as a paved class. Against the surface check sample it found 5 of 47 points labelled paved: concrete, paving stones and gravel are bright. Dropped.

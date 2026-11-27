@@ -10,12 +10,12 @@ import json
 
 import numpy as np
 
-from .accuracy import stratified_estimate
+from .accuracy import stratified_ratio_estimate
 from .classes import SCHEMES
 from .config import Config
 from .evaluate import pred_dir
 from .process import load_tile
-from .surface import NAMES, surface_type
+from .surface import NAMES, plausible_water, surface_type
 
 DIR = "sample_surface"
 KEY_FILE = "key_DO_NOT_OPEN.json"
@@ -25,6 +25,7 @@ LABELS = {
     "arable_field": 2,                     # seasonally green
     "grass": 3,                            # permanently green
     "under_trees_or_roof": 4,
+    "water": 5,
 }
 
 
@@ -37,8 +38,9 @@ def draw_surface_sample(cfg: Config, per_class: int = 75, area: str = "validatio
     per_tile = []
     for tile in cfg.tiles(area):
         t = load_tile(cfg, tile)
-        ground = (np.load(pdir / f"{tile}.npy") == 0) & ~t["noise"]
-        surface = np.where(ground, surface_type(t["X"]), 0)
+        pred = np.load(pdir / f"{tile}.npy")
+        water = (pred == 3) & plausible_water(t)
+        surface = np.where(((pred == 0) | water) & ~t["noise"], surface_type(t, water), 0)
         per_tile.append((t, surface))
         for c in codes:
             totals[c] += int((surface == c).sum())
@@ -66,13 +68,37 @@ def draw_surface_sample(cfg: Config, per_class: int = 75, area: str = "validatio
     print("allowed labels:", ", ".join(LABELS), "(or empty = cannot tell)")
 
 
-def evaluate_surface_sample(cfg: Config) -> str:
+def _surface_at(cfg: Config, points: dict[int, tuple[float, float, float]], area: str) -> dict[int, int]:
+    """Surface type the CURRENT rules give at the sample points, found by matching coordinates."""
+    found: dict[int, int] = {}
+    pdir = pred_dir(cfg, SCHEMES[cfg.scheme].name, cfg.feature_set)
+    for tile in cfg.tiles(area):
+        t = load_tile(cfg, tile)
+        x, y, z = t["x"], t["y"], t["z"]
+        x0, x1, y0, y1 = x.min(), x.max(), y.min(), y.max()
+        surface = None
+        for pid, (px, py, pz) in points.items():
+            if pid in found or not (x0 <= px <= x1 and y0 <= py <= y1):
+                continue
+            hit = np.flatnonzero((np.abs(x - px) < 0.006) & (np.abs(y - py) < 0.006) & (np.abs(z - pz) < 0.006))
+            if len(hit):
+                if surface is None:
+                    surface = surface_type(t, (np.load(pdir / f"{tile}.npy") == 3) & plausible_water(t))
+                found[pid] = int(surface[hit[0]])
+    return found
+
+
+def evaluate_surface_sample(cfg: Config, area: str = "validation") -> str:
+    """Score the current surface rules. The sample keeps the strata it was drawn with, so the rules
+    can change afterwards; ratio estimators handle the difference."""
     out = cfg.out_dir / DIR
     key = json.loads((out / KEY_FILE).read_text())
     stratum = {p["id"]: p["stratum"] for p in key["points"]}
-    codes = list(NAMES)
-    cm = np.zeros((len(codes), len(codes)))
-    detail = {name: dict.fromkeys(codes, 0) for name in LABELS}
+    strata_codes = sorted(int(c) for c in key["stratum_weights"])
+    weights = np.array([key["stratum_weights"][str(c)] for c in strata_codes])
+    labels: dict[int, int] = {}
+    names: dict[int, str] = {}
+    coords: dict[int, tuple[float, float, float]] = {}
     skipped = 0
     with (out / "to_label.csv").open() as fh:
         for row in csv.DictReader(fh):
@@ -80,22 +106,31 @@ def evaluate_surface_sample(cfg: Config) -> str:
             if label not in LABELS:
                 skipped += 1
                 continue
-            s = stratum[int(row["id"])]
-            cm[codes.index(s), codes.index(LABELS[label])] += 1
-            detail[label][s] += 1
-    if cm.sum() == 0:
+            pid = int(row["id"])
+            labels[pid], names[pid] = LABELS[label], label
+            coords[pid] = (float(row["x"]), float(row["y"]), float(row["z"]))
+    if not labels:
         raise SystemExit("No labelled points - fill in the 'label' column of to_label.csv")
-    est = stratified_estimate(cm, np.array([key["stratum_weights"][str(c)] for c in codes]))
+    current = _surface_at(cfg, coords, area)
+    ids = [pid for pid in labels if pid in current]
+    codes = list(NAMES)
+    index = {c: i for i, c in enumerate(codes)}
+    est = stratified_ratio_estimate(
+        np.array([strata_codes.index(stratum[i]) for i in ids]), weights,
+        np.array([index.get(current[i], 0) for i in ids]), np.array([index[labels[i]] for i in ids]), len(codes))
     lines = ["# Ground surface types against the manual check sample", "",
-             f"Labelled points: {int(cm.sum())}, skipped: {skipped}", "",
+             f"Labelled points: {len(labels)}, matched: {len(ids)}, skipped: {skipped}", "",
              f"Overall accuracy: **{100 * est.oa:.1f}% +/- {196 * est.oa_se:.1f}** (95%)", "",
              "| surface type | precision | recall | share of ground |", "|---|---|---|---|"]
     share = est.proportions.sum(axis=0)
     for i, c in enumerate(codes):
         lines.append(f"| {NAMES[c]} | {100 * est.precision[i]:.1f} +/- {196 * est.precision_se[i]:.1f} | "
                      f"{100 * est.recall[i]:.1f} +/- {196 * est.recall_se[i]:.1f} | {100 * share[i]:.1f}% |")
-    lines += ["", "Labels by assigned type (sample counts):", "", "| label | " + " | ".join(NAMES[c] for c in codes) + " |", "|---|" + "---|" * len(codes)]
-    lines += [f"| {name} | " + " | ".join(str(detail[name][c]) for c in codes) + " |" for name in LABELS]
+    lines += ["", "Labels by assigned type (sample counts, unweighted):", "", "| label | " + " | ".join(NAMES[c] for c in codes) + " | none |", "|---|" + "---|" * (len(codes) + 1)]
+    for name in LABELS:
+        counts = [sum(1 for i in ids if names[i] == name and current[i] == c) for c in codes]
+        none = sum(1 for i in ids if names[i] == name and current[i] not in index)
+        lines.append(f"| {name} | " + " | ".join(str(v) for v in counts) + f" | {none} |")
     text = "\n".join(lines) + "\n"
     (out / "sample_report.md").write_text(text)
     print(text)

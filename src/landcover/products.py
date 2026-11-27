@@ -15,7 +15,7 @@ from .process import load_tile
 from .sentinel import composite_path
 from .surface import NAMES as SURFACE_NAMES
 from .surface import PALETTE as SURFACE_PALETTE
-from .surface import surface_type
+from .surface import plausible_water, surface_type
 
 PALETTE = {0: (255, 255, 255, 0), 2: (235, 220, 150, 255), 3: (190, 220, 110, 255), 4: (120, 175, 40, 255),
            5: (30, 110, 30, 255), 6: (220, 30, 30, 255), 9: (90, 170, 230, 255)}
@@ -42,6 +42,13 @@ def make_products(cfg: Config, write_laz: bool = True) -> None:
         for tile in cfg.tiles(area):
             t = load_tile(cfg, tile)
             code = to_las_codes(np.load(preds / f"{tile}.npy"), t["hag"], t["is_ground"], scheme)
+            surface = None
+            if with_surface:
+                # the classifier over-predicts water: keep it only where water is physically plausible,
+                # the rest goes back to ground
+                rejected = (code == 9) & ~plausible_water(t)
+                code[rejected] = np.where(t["is_ground"][rejected], 2, 3)
+                surface = surface_type(t, water=code == 9)
             code[t["noise"]] = 7
             if write_laz:
                 las = laspy.read(cfg.raw_dir / f"{tile}.laz")
@@ -52,8 +59,8 @@ def make_products(cfg: Config, write_laz: bool = True) -> None:
             ys.append(t["y"][ok])
             hags.append(t["hag"][ok])
             codes.append(code[ok])
-            if with_surface:
-                surfaces.append(surface_type(t["X"])[ok])
+            if surface is not None:
+                surfaces.append(surface[ok])
         x, y, hag, code = (np.concatenate(a) for a in (xs, ys, hags, codes))
         x0, y1 = float(np.floor(x.min())), float(np.ceil(y.max()))
 
@@ -86,10 +93,10 @@ def make_products(cfg: Config, write_laz: bool = True) -> None:
         # --- 2 m: surface type of ground points (most frequent type per cell), from the Sentinel-2 composite
         if with_surface:
             surface = np.concatenate(surfaces)
-            ground = np.isin(code, (2, 3)) & (surface > 0)
+            ground = np.isin(code, (2, 3, 9)) & (surface > 0)
             votes = np.stack([np.bincount(flat[ground & (surface == s)], minlength=size) for s in SURFACE_NAMES])
             winner = np.where(votes.sum(axis=0) > 0, np.array(list(SURFACE_NAMES))[votes.argmax(axis=0)], 0).astype(np.uint8)
             _write(cfg.out_dir / f"{area}_ground_surface_2m.tif", winner.reshape(shape), x0, y1, 2.0, 0, SURFACE_PALETTE)
-            share = np.bincount(surface[ground], minlength=5)[1:] / max(int(ground.sum()), 1)
+            share = np.bincount(surface[ground], minlength=len(SURFACE_NAMES) + 1)[1:] / max(int(ground.sum()), 1)
             print(f"{area}: ground surface types: " + ", ".join(f"{n} {100 * v:.1f}%" for n, v in zip(SURFACE_NAMES.values(), share, strict=True)), flush=True)
         print(f"{area}: rasters written to {cfg.out_dir}", flush=True)
