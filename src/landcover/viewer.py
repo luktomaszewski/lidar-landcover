@@ -14,7 +14,7 @@ import numpy as np
 
 from .config import Config
 from .landcover import LEGEND
-from .objects import CELL, ROOF_CELL, Grids, build_objects
+from .objects import CELL, Grids, build_objects
 
 TERRAIN_STEP = 4            # terrain surface uses every n-th cell of the 1 m grid
 TREE_COLOUR, TRUNK_SEGMENTS = (40, 130, 45), 6
@@ -73,64 +73,28 @@ def terrain_mesh(g: Grids, centre: tuple[float, float, float]) -> Mesh:
     return mesh
 
 
-def _window(a: np.ndarray) -> np.ndarray:
-    """Sum over each 2x2 window: the four cells that touch a grid corner."""
-    return a[:-1, :-1] + a[:-1, 1:] + a[1:, :-1] + a[1:, 1:]
+def building_mesh(buildings: list[dict], centre: tuple[float, float, float]) -> Mesh:
+    """Flat roof faces from roofs.py, each with walls from its edge down to the ground.
 
-
-def building_mesh(g: Grids, buildings: list[dict], labels: np.ndarray, centre: tuple[float, float, float]) -> Mesh:
-    """Roof surfaces from the measured roof heights on a 0.5 m grid, with walls down to the ground.
-
-    Vertices sit on cell corners; a corner's height is the mean of the roof cells that touch it.
-    Every roof cell gives two triangles, every cell edge on the outline gives a wall.
+    Walls are drawn around every face, not only around the building, so a step between two roof
+    levels is closed as well; the walls between faces at equal height are hidden inside.
     """
     mesh = Mesh()
-    k = round(CELL / ROOF_CELL)
-    kept = np.zeros(int(labels.max()) + 1, dtype=bool)
-    ground_of = np.zeros(len(kept), dtype=np.float32)
+    shift = np.array(centre)
     for b in buildings:
-        kept[b["label"]] = True
-        ground_of[b["label"]] = b["ground"]
-    fine_labels = np.repeat(np.repeat(labels, k, axis=0), k, axis=1)
-    mask = kept[fine_labels] & (g.roof_fine > 0)
-    if not mask.any():
-        return mesh
-    rows, cols = np.nonzero(mask)
-    pad = np.pad(mask, 1)
-    height = np.pad(np.where(mask, g.roof_fine, 0.0), 1)                 # roof height above ground, 0 outside
-    colour = np.pad(g.roof_fine_rgb.astype(np.float32) * mask[..., None], ((1, 1), (1, 1), (0, 0)))
-    touching = np.maximum(_window(pad.astype(np.float32)), 1)             # roof cells around each corner
-    corner_h = _window(height) / touching
-    corner_rgb = np.stack([_window(colour[..., band]) for band in range(3)], axis=-1) / touching[..., None]
-    corner_base = np.zeros(corner_h.shape, dtype=np.float32)              # ground elevation under each corner
-    for dr, dc in ((0, 0), (0, 1), (1, 0), (1, 1)):
-        corner_base[rows + dr, cols + dc] = ground_of[fine_labels[rows, cols]]
-    width = corner_h.shape[1]
-    used = np.unique(np.concatenate([rows, rows, rows + 1, rows + 1]) * width + np.concatenate([cols, cols + 1, cols, cols + 1]))
-    ur, uc = used // width, used % width
-    corner_ids = -np.ones(corner_h.shape, dtype=np.int64)
-    corner_ids[ur, uc] = np.arange(len(used))
-
-    def position(rr: np.ndarray, cc: np.ndarray, z: np.ndarray) -> np.ndarray:
-        return np.column_stack([g.x0 + cc * ROOF_CELL - centre[0], g.y1 - rr * ROOF_CELL - centre[1], z - centre[2]])
-
-    a, b_, c, d = corner_ids[rows, cols], corner_ids[rows, cols + 1], corner_ids[rows + 1, cols], corner_ids[rows + 1, cols + 1]
-    mesh.add(position(ur, uc, corner_base[ur, uc] + corner_h[ur, uc]), ROOF_COLOUR,
-             np.column_stack([a, c, b_, b_, c, d]).ravel(), corner_rgb[ur, uc].astype(np.uint8))
-    # walls: one quad per outline edge, from its two roof corners down to the ground
-    for dr, dc, (r0, c0), (r1, c1) in ((-1, 0, (0, 0), (0, 1)), (1, 0, (1, 0), (1, 1)), (0, -1, (0, 0), (1, 0)), (0, 1, (0, 1), (1, 1))):
-        edge = ~pad[rows + 1 + dr, cols + 1 + dc]                         # the neighbour across this edge is not roof
-        if not edge.any():
-            continue
-        er, ec = rows[edge], cols[edge]
-        n = len(er)
-        parts, shades = [], []
-        for rr, cc in ((er + r0, ec + c0), (er + r1, ec + c1)):
-            parts += [position(rr, cc, corner_base[rr, cc] + corner_h[rr, cc]), position(rr, cc, corner_base[rr, cc])]
-            shade = np.clip(corner_rgb[rr, cc] * 1.25 + 25, 0, 255).astype(np.uint8)
-            shades += [shade, shade]
-        j = np.arange(n)                                                  # order: top0, bottom0, top1, bottom1
-        mesh.add(np.vstack(parts), WALL_COLOUR, np.column_stack([j, j + n, j + 2 * n, j + 2 * n, j + n, j + 3 * n]).ravel(), np.vstack(shades))
+        base = b["ground"] - centre[2]
+        for face in b["faces"]:
+            lift = np.array([0.0, 0.0, b["ground"]])
+            for tri in face["triangles"]:
+                mesh.add(tri + lift - shift, ROOF_COLOUR, np.arange(3), face["rgb"])
+            ring = face["ring"][:-1] + lift - shift
+            n = len(ring)
+            floor = ring.copy()
+            floor[:, 2] = base
+            i = np.arange(n)
+            j = (i + 1) % n
+            mesh.add(np.vstack([ring, floor]), WALL_COLOUR, np.column_stack([i, j, i + n, j, j + n, i + n]).ravel(),
+                     [min(int(v * 1.25) + 25, 255) for v in face["rgb"]])
     return mesh
 
 
@@ -165,14 +129,14 @@ def tree_mesh(trees: list[dict], centre: tuple[float, float, float], limit: int,
 
 def build_viewer(cfg: Config, area: str = "validation", max_points: int = 300_000, max_trees: int = 15_000) -> None:
     rng = np.random.default_rng(cfg.seed)
-    points, grids, buildings, trees, labels = build_objects(cfg, area)
+    points, grids, buildings, trees, _ = build_objects(cfg, area)
     c = points.cover
     shares = {code: float((c == code).mean()) for code in LEGEND}          # of all points, before thinning
     weight = np.where(np.isin(c, (1, 2)), 4.0, 1.0)                       # rare classes stay readable
     chosen = rng.choice(len(c), min(max_points, len(c)), replace=False, p=weight / weight.sum())
     centre = (float(points.x.mean()), float(points.y.mean()), float(np.percentile(points.z, 2)))
     pos = np.column_stack([points.x[chosen] - centre[0], points.y[chosen] - centre[1], points.z[chosen] - centre[2]]).astype(np.float32)
-    meshes = {"terrain": terrain_mesh(grids, centre), "buildings": building_mesh(grids, buildings, labels, centre),
+    meshes = {"terrain": terrain_mesh(grids, centre), "buildings": building_mesh(buildings, centre),
               "trees": tree_mesh(trees, centre, max_trees, cfg.seed)}
     meta = {
         "title": f"{area} area, {cfg.series} {cfg.year}",

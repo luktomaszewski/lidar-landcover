@@ -163,4 +163,4 @@ Colour of the right date still adds nothing on its own. The gain comes from Sent
 
 ### Objects (March 2025, validation area)
 
-From the classified cloud: **227 buildings** (median height 4.2 m, 8.5 ha of footprint), drawn in the viewer with roof surfaces taken from the measured heights on a 0.5 m grid, and **5935 trees** (tops of the canopy height model, with crown radius and crown base height). Not validated: no reference for either. Known weaknesses are listed in the README limitations.
+From the classified cloud: **227 buildings** (median height 4.2 m, 8.5 ha of footprint) with **3850 roof faces** fitted as planes (1458 of them pitched more than 10 degrees), and **5935 trees** (tops of the canopy height model, with crown radius and crown base height). About 17 faces per building is more than real roofs have: many "buildings" are several houses sharing one footprint, and complex roofs break into small faces. Not validated: no reference for either. Known weaknesses are listed in the README limitations.
