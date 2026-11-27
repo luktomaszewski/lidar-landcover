@@ -43,7 +43,8 @@ Or step by step (`make <step>` does the same):
 | `uv run landcover process` | ground filter, height above ground, 39 features per point (31 used by the default model) | `data/work/` |
 | `uv run landcover train` | trains the classifier on the training area | `data/out/…/model_*.joblib` |
 | `uv run landcover evaluate` | classifies both areas, reports agreement with the vendor | `data/out/…/report_*.md` |
-| `uv run landcover products` | classified LAZ and GeoTIFF rasters (classes, cover height, vegetation density, ground surface type) | `data/out/…/laz/`, `*.tif` |
+| `uv run landcover products` | classified LAZ; the land-cover map (GeoTIFF and a PNG with legend); rasters of classes, cover height, vegetation density and ground surface type | `data/out/…/laz/`, `*.tif`, `*_landcover.png` |
+| `uv run landcover viewer` | standalone 3D viewer of the classified cloud: one HTML file, no server | `data/out/…/*_viewer.html` |
 | `uv run landcover sample` | draws points for manual labelling | `data/out/…/sample/` |
 | `uv run landcover sample-panels` | renders one image per sample point (top views + cross-sections) for labelling | `sample/panels/*.png` |
 | `uv run landcover sample --surface` (also `sample-panels`, `evaluate-sample`) | the same check-sample workflow for the ground surface types | `sample_surface/` |
@@ -57,6 +58,25 @@ Or step by step (`make <step>` does the same):
 uv run pre-commit install      # once: lint, type check and tests run before every commit
 uv run pre-commit run --all-files
 ```
+
+## How a point gets its class
+
+```
+point
+ ├─ 1. noise?  more than 1 m below the terrain or 80 m above it ──► dropped
+ ├─ 2. ground filter (morphological, no learning) ──► height above ground
+ ├─ 3. features: the point, its neighbours, 1 m and 4 m cells, data voids, orthophoto, Sentinel-2
+ ├─ 4. classifier (gradient-boosted trees) ──► ground and low cover │ vegetation │ building │ water
+ ├─ 5. water check: kept only beside a data void or where never green; otherwise back to ground
+ ├─ 6. vegetation split by height: up to 0.4 m │ 0.4-2 m │ above 2 m
+ └─ 7. ground split by greenness over the year (Sentinel-2):
+        something taller than 2 m above the point ──► under cover
+        yearly high NDVI below 0.65 ──► never green
+        yearly low NDVI at least 0.30 ──► permanently green (grassland)
+        otherwise ──► seasonally green (arable)
+```
+
+Only step 4 is learned, from vendor labels. Steps 2, 5, 6 and 7 are explicit rules with thresholds in the code, so the reason for any point's class can be traced. On the map a cell takes the class of its highest point (the view from above): under a tree crown the map shows trees, not ground.
 
 ## Class schemes
 

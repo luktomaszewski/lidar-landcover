@@ -30,6 +30,9 @@ def main() -> None:
     p.add_argument("--surface", action="store_true", help="score the surface-type sample")
     p = sub.add_parser("products", help="classified LAZ and GeoTIFF rasters")
     p.add_argument("--no-laz", action="store_true")
+    p = sub.add_parser("viewer", help="standalone 3D viewer of the classified cloud (one HTML file)")
+    p.add_argument("--area", default="validation")
+    p.add_argument("--points", type=int, default=500_000)
     sub.add_parser("all", help="download -> process -> train -> evaluate -> products")
     args = parser.parse_args()
     cfg = load_config(args.config)
@@ -66,6 +69,9 @@ def main() -> None:
         else:
             from .sample import evaluate_sample
             evaluate_sample(cfg, feature_set=args.features)
+    if args.step == "viewer":
+        from .viewer import build_viewer
+        build_viewer(cfg, args.area, args.points)
     if args.step in ("products", "all"):
         from .products import make_products
         make_products(cfg, write_laz=not getattr(args, "no_laz", False))

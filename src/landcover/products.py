@@ -4,6 +4,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import laspy
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import numpy as np
 import rasterio
 from rasterio.transform import from_origin
@@ -11,6 +15,7 @@ from rasterio.transform import from_origin
 from .classes import SCHEMES, to_las_codes
 from .config import Config
 from .evaluate import pred_dir
+from .landcover import LEGEND, landcover_codes
 from .process import load_tile
 from .sentinel import composite_path
 from .surface import NAMES as SURFACE_NAMES
@@ -32,24 +37,50 @@ def _write(path: Path, array: np.ndarray, x0: float, y1: float, cell: float, nod
             dst.write_colormap(1, colormap)
 
 
-def make_products(cfg: Config, write_laz: bool = True) -> None:
+def final_codes(cfg: Config, tile: dict[str, np.ndarray], pred: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
+    """ASPRS code and ground surface type per point, after the water check; noise gets code 7."""
     scheme = SCHEMES[cfg.scheme]
-    preds = pred_dir(cfg, scheme.name, cfg.feature_set)
+    code = to_las_codes(pred, tile["hag"], tile["is_ground"], scheme)
+    surface = None
+    composite = composite_path(cfg)
+    if composite is not None and composite.exists():
+        # the classifier over-predicts water: keep it only where water is physically plausible,
+        # the rest goes back to ground
+        rejected = (code == 9) & ~plausible_water(tile)
+        code[rejected] = np.where(tile["is_ground"][rejected], 2, 3)
+        surface = surface_type(tile, water=code == 9)
+    code[tile["noise"]] = 7
+    return code, surface
+
+
+def _preview(path: Path, codes: np.ndarray, title: str) -> None:
+    """PNG of the land-cover map with a legend, for a quick look without GIS software."""
+    rgb = np.full((*codes.shape, 3), 255, dtype=np.uint8)
+    for value, (_, colour) in LEGEND.items():
+        rgb[codes == value] = colour
+    height = 9.0
+    fig, ax = plt.subplots(figsize=(height * codes.shape[1] / codes.shape[0] + 3.2, height), dpi=120)
+    ax.imshow(rgb, interpolation="nearest")
+    ax.set_axis_off()
+    ax.set_title(title)
+    total = max(int((codes > 0).sum()), 1)
+    handles = [plt.Rectangle((0, 0), 1, 1, color=np.array(colour) / 255) for _, colour in LEGEND.values()]
+    labels = [f"{name}  {100 * (codes == value).sum() / total:.1f}%" for value, (name, _) in LEGEND.items()]
+    ax.legend(handles, labels, loc="center left", bbox_to_anchor=(1.0, 0.5), frameon=False, fontsize=9)
+    fig.savefig(path, bbox_inches="tight")
+    plt.close(fig)
+
+
+def make_products(cfg: Config, write_laz: bool = True) -> None:
+    preds = pred_dir(cfg, SCHEMES[cfg.scheme].name, cfg.feature_set)
     (cfg.out_dir / "laz").mkdir(parents=True, exist_ok=True)
     for area in cfg.areas:
         xs, ys, hags, codes, surfaces = [], [], [], [], []
-        with_surface = composite_path(cfg) is not None and composite_path(cfg).exists()  # type: ignore[union-attr]
+        composite = composite_path(cfg)
+        with_surface = composite is not None and composite.exists()
         for tile in cfg.tiles(area):
             t = load_tile(cfg, tile)
-            code = to_las_codes(np.load(preds / f"{tile}.npy"), t["hag"], t["is_ground"], scheme)
-            surface = None
-            if with_surface:
-                # the classifier over-predicts water: keep it only where water is physically plausible,
-                # the rest goes back to ground
-                rejected = (code == 9) & ~plausible_water(t)
-                code[rejected] = np.where(t["is_ground"][rejected], 2, 3)
-                surface = surface_type(t, water=code == 9)
-            code[t["noise"]] = 7
+            code, surface = final_codes(cfg, t, np.load(preds / f"{tile}.npy"))
             if write_laz:
                 las = laspy.read(cfg.raw_dir / f"{tile}.laz")
                 las.classification = code
@@ -76,6 +107,16 @@ def make_products(cfg: Config, write_laz: bool = True) -> None:
         height.flat[flat[order][last]] = np.maximum(hag[order][last], 0.0)
         _write(cfg.out_dir / f"{area}_classes_1m.tif", top_class, x0, y1, 1.0, 0, PALETTE)
         _write(cfg.out_dir / f"{area}_cover_height_1m.tif", height, x0, y1, 1.0, -1.0)
+
+        # --- 1 m: the land-cover map (legend in landcover.py), also as a PNG preview
+        top_surface = None
+        if with_surface:
+            top_surface = np.zeros(shape, dtype=np.uint8)
+            top_surface.flat[flat[order][last]] = np.concatenate(surfaces)[order][last]
+        cover = landcover_codes(top_class, top_surface)
+        _write(cfg.out_dir / f"{area}_landcover_1m.tif", cover, x0, y1, 1.0, 0,
+               {0: (255, 255, 255, 0)} | {value: (*colour, 255) for value, (_, colour) in LEGEND.items()})
+        _preview(cfg.out_dir / f"{area}_landcover.png", cover, f"Land cover, {area} area, {cfg.series} {cfg.year}")
 
         # --- 2 m: vegetation structure for hydraulics: return density per layer, computed as
         # (returns in layer) / (returns in layer and below), i.e. corrected for occlusion from above
