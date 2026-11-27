@@ -21,10 +21,13 @@ def main() -> None:
             p.add_argument("--every", type=int, default=1, help="classify only every n-th point (quick comparison)")
     p = sub.add_parser("sample", help="draw points for manual labelling")
     p.add_argument("--per-class", type=int, default=75)
+    p.add_argument("--surface", action="store_true", help="sample ground points by surface type instead of classes")
     p = sub.add_parser("sample-panels", help="render an image per sample point for labelling")
     p.add_argument("--ids", type=int, nargs="*", help="only these point ids")
+    p.add_argument("--surface", action="store_true", help="panels for the surface-type sample")
     p = sub.add_parser("evaluate-sample", help="accuracy against the manually labelled sample")
     p.add_argument("--features", help="feature set of the model to score (default: from config)")
+    p.add_argument("--surface", action="store_true", help="score the surface-type sample")
     p = sub.add_parser("products", help="classified LAZ and GeoTIFF rasters")
     p.add_argument("--no-laz", action="store_true")
     sub.add_parser("all", help="download -> process -> train -> evaluate -> products")
@@ -47,14 +50,22 @@ def main() -> None:
         from .evaluate import evaluate
         evaluate(cfg, getattr(args, "scheme", None), getattr(args, "features", None), getattr(args, "every", 1))
     if args.step == "sample":
-        from .sample import draw_sample
-        draw_sample(cfg, args.per_class)
+        if args.surface:
+            from .surface_sample import draw_surface_sample
+            draw_surface_sample(cfg, args.per_class)
+        else:
+            from .sample import draw_sample
+            draw_sample(cfg, args.per_class)
     if args.step == "sample-panels":
         from .panels import render_panels
-        render_panels(cfg, only=args.ids)
+        render_panels(cfg, only=args.ids, sample_dir="sample_surface" if args.surface else "sample")
     if args.step == "evaluate-sample":
-        from .sample import evaluate_sample
-        evaluate_sample(cfg, feature_set=args.features)
+        if args.surface:
+            from .surface_sample import evaluate_surface_sample
+            evaluate_surface_sample(cfg)
+        else:
+            from .sample import evaluate_sample
+            evaluate_sample(cfg, feature_set=args.features)
     if args.step in ("products", "all"):
         from .products import make_products
         make_products(cfg, write_laz=not getattr(args, "no_laz", False))

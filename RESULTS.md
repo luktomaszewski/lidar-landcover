@@ -101,7 +101,7 @@ No measurable gain for the main classes; water got worse. The likely reason, not
 - Hand-set rules reach 98.8% overall but find only 41% of buildings.
 - The orthophoto (2025, 0.25 m, colour-infrared) is leaf-on while the scan is leaf-off; the Sentinel-2 composite uses 51 scenes of 2025.
 
-### Ground surface types (rule on the Sentinel-2 composite, not validated)
+### Ground surface types (rule on the Sentinel-2 composite)
 
 | type | rule | share of ground points, validation |
 |---|---|---|
@@ -111,3 +111,19 @@ No measurable gain for the main classes; water got worse. The likely reason, not
 | under canopy or roof | something taller than 2 m in the same 1 m cell | 33.6% |
 
 Unsupervised clustering of ground points on spectral, seasonal and intensity features did not separate paved surfaces from bare soil: median laser intensity is the same for both.
+
+**Check sample.** 300 ground points of the validation area, 75 per assigned type, labelled blind by an AI model (Claude Opus) from rendered panels with a summer colour-infrared orthophoto crop. The labellers marked 158 of the 300 labels as low-confidence, mostly field-or-meadow, crown-edge and paved-or-gravel calls; one summer image cannot show whether a parcel is ploughed during the year.
+
+Overall accuracy: **73.7% ± 5.4** (95%).
+
+| type | precision | recall | estimated share of ground |
+|---|---|---|---|
+| never green | 57.3 ± 11.3 | 23.2 ± 9.7 | 7.6% |
+| seasonally green | 66.7 ± 10.7 | 80.0 ± 7.7 | 28.2% |
+| permanently green | 64.0 ± 10.9 | 64.1 ± 8.9 | 29.4% |
+| under canopy or roof | 90.7 ± 6.6 | 87.7 ± 6.4 | 34.8% |
+
+- **Under canopy** is reliable; it comes from the lidar, not from the satellite.
+- **Never green misses about three quarters of paved and bare ground.** What it flags is mostly right (43 of 75 sampled points are paved or bare), but roads and yards narrower than a 10 m pixel end up in the green types.
+- **Field versus grassland is right about two times in three**, and that is also where the labels themselves are least certain.
+- On the 142 high-confidence labels accuracy is 88.5% ± 5.6; an upper bound, since it drops the hard cases.

@@ -20,7 +20,7 @@ Points 1-10 come from one site and one flight (two areas about 3 km apart in the
 10. **Check the timestamps, not the catalogue.** The "2011" scan was flown on five days between 12 July and 6 August, across harvest. The "2025" entry holds two separate flights, one in March and one in August. Season and date spread change what the same field or forest looks like.
 
 11. **Seasonal satellite data helped where colour and a single infrared image did not.** On the March 2025 flight, adding a same-year colour-infrared orthophoto and a Sentinel-2 yearly composite raised agreement with the vendor from 97.6% to 99.3% and building precision from 71% to 93%. *Caveat:* measured against the vendor only, on every fifth point; no independent check sample exists for 2025 yet.
-12. **Ground can be split by how green it is over a year, but not into paved versus bare.** A rule on the Sentinel-2 composite separates never-green, seasonally green (arable) and permanently green (grassland) ground. Paved and bare soil return the laser equally and are both never green, and anything narrower than a 10 m pixel is lost. *Caveat:* thresholds are conventions (the distributions have no gaps) and the result has not been validated.
+12. **Ground can be split by how green it is over a year, but not into paved versus bare.** A rule on the Sentinel-2 composite separates never-green, seasonally green (arable) and permanently green (grassland) ground. Paved and bare soil return the laser equally and are both never green, and anything narrower than a 10 m pixel is lost. On a 300-point check sample the rule is right 73.7% ± 5.4 of the time: ground under canopy is reliable (91% precision), field versus grassland is right about two times in three, and three quarters of paved or bare ground is missed. *Caveat:* thresholds are conventions (the distributions have no gaps), and more than half of the check labels were marked low-confidence by the AI labellers.
 
 What these findings do not cover: other terrain, other sensors, transfer between flights, and accuracy against field truth.
 
@@ -46,6 +46,7 @@ Or step by step (`make <step>` does the same):
 | `uv run landcover products` | classified LAZ and GeoTIFF rasters (classes, cover height, vegetation density, ground surface type) | `data/out/…/laz/`, `*.tif` |
 | `uv run landcover sample` | draws points for manual labelling | `data/out/…/sample/` |
 | `uv run landcover sample-panels` | renders one image per sample point (top views + cross-sections) for labelling | `sample/panels/*.png` |
+| `uv run landcover sample --surface` (also `sample-panels`, `evaluate-sample`) | the same check-sample workflow for the ground surface types | `sample_surface/` |
 | `uv run landcover evaluate-sample` | accuracy against your labels | `sample/sample_report.md` |
 
 `train` and `evaluate` accept `--scheme base|vendor` and `--features lidar|lidar+rgb|lidar+nir|lidar+nir+s2`, so variants can be compared without editing the config.
@@ -132,7 +133,7 @@ Point clouds are open data of the Polish Head Office of Geodesy and Cartography 
 - A tile is processed with a 15 m margin from its neighbours; the outer edge of an area has no margin.
 - Intensity is raw (no range or angle correction), and the 2011 scan was flown on five days between 12 July and 6 August.
 - Ground filter parameters suit a flat valley; in mountains raise `slope`.
-- The ground surface types are a rule with conventional thresholds, not a validated classification, and they cannot separate paved from bare ground.
+- The ground surface types are a rule with conventional thresholds, about 74% accurate on a check sample, and they cannot separate paved from bare ground.
 - Point colour comes from photos of unknown exact date, which is why `lidar+rgb` is a separate feature set.
 
 ## License
