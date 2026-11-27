@@ -26,9 +26,12 @@ class Config:
     ground: GroundParams
     k_neighbors: int
     buffer: float
+    geometry_min_height: float
     scheme: str
     feature_set: str
     points_per_class: int
+    trees: int
+    learning_rate: float
     seed: int
 
     @property
@@ -70,8 +73,11 @@ def load_config(path: str | Path = "config.toml") -> Config:
         ground=GroundParams(g["cell"], g["max_window"], g["slope"], g["threshold"], g["slope_scalar"]),
         k_neighbors=int(f["k_neighbors"]),
         buffer=float(f["buffer"]),
+        geometry_min_height=float(f["geometry_min_height"]),
         scheme=m["scheme"],
         feature_set=m["feature_set"],
         points_per_class=int(m["points_per_class"]),
+        trees=int(m["trees"]),
+        learning_rate=float(m["learning_rate"]),
         seed=int(m["seed"]),
     )

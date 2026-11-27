@@ -10,7 +10,7 @@ Requirements: [uv](https://docs.astral.sh/uv/) (installs the right Python and de
 
 ```sh
 uv sync                  # environment with pinned versions (uv.lock)
-uv run landcover all     # download → process → train → evaluate → products; about 45 min
+uv run landcover all     # download → process → train → evaluate → products; about 20 min
 ```
 
 Or step by step (`make <step>` does the same):
@@ -18,7 +18,7 @@ Or step by step (`make <step>` does the same):
 | Command | What it does | Output |
 |---|---|---|
 | `uv run landcover download` | downloads LAZ tiles from the Geoportal | `data/raw/` |
-| `uv run landcover process` | ground filter, height above ground, 34 features per point | `data/work/` |
+| `uv run landcover process` | ground filter, height above ground, 36 features per point | `data/work/` |
 | `uv run landcover train` | trains the classifier on the training area | `data/out/…/model_*.joblib` |
 | `uv run landcover evaluate` | classifies both areas, reports agreement with the vendor | `data/out/…/report_*.md` |
 | `uv run landcover products` | classified LAZ and GeoTIFF rasters | `data/out/…/laz/`, `*.tif` |
@@ -74,7 +74,7 @@ LAZ (GUGiK) ──► ground filter (ground.py) ──► height above ground
 ```
 
 - **Ground** (`ground.py`): a simplified SMRF – morphological opening of a minimum grid with a growing window. It does not use the vendor classification, so the whole chain runs on an unclassified cloud.
-- **Features** (`features.py`): height above ground, intensity, returns; shape of the neighbourhood (flat / linear / scattered); in 1 m and 4 m cells: density, cover height, share of multi-return pulses and share of ground points (a tree lets the beam through, a roof does not); intensity range per cell.
+- **Features** (`features.py`): height above ground, intensity, returns; distance to data voids; shape of the neighbourhood (flat / linear / scattered); in 1 m and 4 m cells: density, cover height, share of multi-return pulses and share of ground points (a tree lets the beam through, a roof does not); intensity range per cell.
 - **Classifier** (`model.py`): scikit-learn's `HistGradientBoostingClassifier` – an ensemble of decision trees, i.e. automatically chosen thresholds. Next to it a rule-based classifier with four hand-set thresholds as a baseline.
 - **Accuracy** (`accuracy.py`): confusion matrix with rows = reference (stated in code and in every report), confidence intervals from a block bootstrap; for the manual sample the estimators of Olofsson et al. (2014).
 
@@ -105,7 +105,6 @@ Point clouds are open data of the Polish Head Office of Geodesy and Cartography 
 - Intensity is raw (no range or angle correction), and the 2011 scan was flown on five days between 12 July and 6 August.
 - Ground filter parameters suit a flat valley; in mountains raise `slope`.
 - Point colour comes from photos of unknown exact date, which is why `lidar+rgb` is a separate feature set.
-- Prediction is the slow step (about 80 s per 7 M-point tile on an M1).
 
 ## License
 

@@ -32,9 +32,12 @@ slope_scalar = 1.25         # extra tolerance on slopes
 [features]
 k_neighbors = 16            # neighbourhood size for geometric features
 buffer = 15.0               # m; margin taken from neighbouring tiles to avoid seams
+geometry_min_height = 0.3   # m; neighbourhood geometry is computed only above this height (it is the slow part and tells nothing about ground)
 
 [model]
 scheme = "base"             # base | vendor  (see src/landcover/classes.py)
 feature_set = "lidar"       # lidar | lidar+rgb
 points_per_class = 400000   # training points sampled per class
+trees = 100                 # boosting rounds (one tree per class each); 300 gave the same accuracy at 3x the prediction time
+learning_rate = 0.2
 seed = 2026

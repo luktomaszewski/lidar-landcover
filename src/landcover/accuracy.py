@@ -124,3 +124,45 @@ def stratified_estimate(sample_cm: np.ndarray, weights: np.ndarray) -> Stratifie
         )
         pa_se[j] = np.sqrt((own + pa[j] ** 2 * others) / col[j] ** 2)
     return StratifiedEstimate(oa, oa_se, ua, ua_se, pa, pa_se, p)
+
+
+def stratified_ratio_estimate(strata: np.ndarray, weights: np.ndarray, pred: np.ndarray, ref: np.ndarray, k: int) -> StratifiedEstimate:
+    """Accuracy of ANY classification from a stratified sample, even when the strata are not its classes
+    (e.g. the sample was drawn with an earlier model). Ratio estimators after Stehman (2014).
+
+    strata[u] = stratum of sample point u, weights[h] = population share of stratum h,
+    pred[u], ref[u] = predicted and reference class of point u.
+    """
+    w = np.asarray(weights, dtype=np.float64)
+    present = [h for h in range(len(w)) if np.any(strata == h)]
+
+    def total_and_cov(y: np.ndarray, x: np.ndarray) -> tuple[float, float, float, float, float]:
+        """Estimated population means of y and x and the stratified (co)variances of those estimates."""
+        ty = tx = vy = vx = cxy = 0.0
+        for h in present:
+            m = strata == h
+            n = int(m.sum())
+            yh, xh = y[m].astype(np.float64), x[m].astype(np.float64)
+            ty += w[h] * yh.mean()
+            tx += w[h] * xh.mean()
+            if n > 1:
+                vy += w[h] ** 2 * yh.var(ddof=1) / n
+                vx += w[h] ** 2 * xh.var(ddof=1) / n
+                cxy += w[h] ** 2 * np.cov(yh, xh, ddof=1)[0, 1] / n
+        return ty, tx, vy, vx, cxy
+
+    def ratio(y: np.ndarray, x: np.ndarray) -> tuple[float, float]:
+        ty, tx, vy, vx, cxy = total_and_cov(y, x)
+        if tx <= 0:
+            return 0.0, 0.0
+        r = ty / tx
+        return r, float(np.sqrt(max(vy + r * r * vx - 2 * r * cxy, 0.0)) / tx)
+
+    correct = pred == ref
+    oa, _, oa_var, _, _ = total_and_cov(correct, np.ones(len(pred)))
+    precision, precision_se, recall, recall_se = (np.zeros(k) for _ in range(4))
+    for c in range(k):
+        precision[c], precision_se[c] = ratio(correct & (pred == c), pred == c)
+        recall[c], recall_se[c] = ratio(correct & (ref == c), ref == c)
+    proportions = np.array([[total_and_cov((pred == i) & (ref == j), np.ones(len(pred)))[0] for j in range(k)] for i in range(k)])
+    return StratifiedEstimate(float(oa), float(np.sqrt(oa_var)), precision, precision_se, recall, recall_se, proportions)

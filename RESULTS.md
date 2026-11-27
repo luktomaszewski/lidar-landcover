@@ -12,12 +12,12 @@ Own filter vs vendor class 2, per tile: recall 97.9–99.8%, precision 70–87%.
 
 | Variant | Agreement (95% CI) | ground/low | vegetation | building | water |
 |---|---|---|---|---|---|
-| `base`, lidar features (all points) | 97.2% (96.7–97.6) | 0.979 | 0.967 | 0.935 | 0.223 |
+| `base`, lidar features (all points, current settings) | 97.2% (96.7–97.6) | 0.979 | 0.967 | 0.931 | 0.198 |
 | `base`, lidar + RGB (every 10th point) | 97.3% (96.8–97.7) | 0.980 | 0.969 | 0.947 | 0.245 |
 | hand-set rules, 4 thresholds | 96.0% (95.2–96.6) | 0.980 | 0.946 | 0.525 | 0.001 |
 | everything = most frequent class | 62.7% | | | | |
 
-Per-class values are F1.
+Per-class values are F1. The RGB and `vendor` rows were measured with the earlier settings (300 trees, no void features); the first row then read 0.935 for buildings and 0.223 for water.
 
 `vendor` scheme, 6 classes (every 10th point): **91.4%** (90.7–92.1). F1: ground 0.926, low veg 0.806, medium veg 0.906, high veg 0.993, building 0.943, water 0.212.
 
@@ -28,24 +28,33 @@ Per-class values are F1.
 3. **Overall agreement hides the difference between methods.** Hand-set rules reach 96.0% vs 97.2% for the trained model, yet their building F1 is 0.53 vs 0.94. With 63% of points in one class, per-class figures are the ones to read.
 4. **RGB adds almost nothing**: +0.1 pp overall, building F1 0.935 → 0.947, inside or at the edge of the confidence intervals. On these data, adding colour to the lidar features does not improve the result.
 5. **Six classes: 91.4%.** 68% of all disagreement is ground ↔ low vegetation (5.8 of 8.6 pp), while high vegetation is at 0.993. The hard part is the 0–40 cm band, and it is a definition problem rather than a recognition problem.
-6. **Feature importance**: height above ground dominates (F1 drop 0.24), then the share of multi-return pulses in a 4 m cell (0.08), height above the local terrain minimum (0.04) and mean intensity (0.02). The neighbourhood-geometry features (planarity etc.) contribute nothing measurable – and they are the most expensive step. Caveat: one tile, and permutation importance understates correlated features.
+6. **Feature importance**: height above ground dominates, then height above the local terrain minimum, the share of multi-return pulses in a 4 m cell, distance to the nearest data void and mean intensity. Permutation importance rates the neighbourhood-geometry features near zero, but an ablation says otherwise: without them building F1 drops from 0.93 to 0.91. They stay.
+
+## Speed
+
+Measured on an M1 with 16 GB, per 7 M-point tile.
+
+| Step | Before | Now | Change |
+|---|---|---|---|
+| prediction | 89 s | 27 s | 100 trees per class at learning rate 0.2 instead of 300 at 0.1 – same accuracy |
+| ground + features | 35–44 s | 19–39 s | neighbourhood geometry only for points more than 0.3 m above ground |
+| training | 86 s | 30 s | fewer trees |
 
 ## Accuracy against an independent check sample
 
 300 points drawn at random from the validation area, 75 per predicted class, labelled blind from rendered cross-sections (`landcover sample-panels`) – without the model output or the vendor class. Labelling was done by an AI model (Claude Opus) reading the images, not by a person and not in the field; 56 labels were marked low-confidence and 1 point could not be assigned. Estimators: Olofsson et al. (2014).
 
-Overall accuracy: **97.9% ± 2.1** (95%, n = 299).
+Overall accuracy: **98.0% ± 2.1** (95%, n = 299).
 
 | class | precision | recall | estimated share of points |
 |---|---|---|---|
 | ground_low_cover | 98.7 ± 2.6 | 98.1 ± 2.0 | 62.6% |
 | vegetation | 97.3 ± 3.7 | 97.6 ± 4.5 | 35.4% |
-| building | 95.9 ± 4.5 | 100 (no misses found) | 1.9% |
-| water | 22.7 ± 9.5 | 100 (no misses found) | 0.1% |
+| building | 95.9 ± 4.6 | 98.6 ± 2.8 | 1.9% |
+| water | 28.0 ± 12.5 | 82.4 ± 18.2 | 0.1% |
 
 - The figure matches the agreement with the vendor (97.2%), so that agreement was not hiding a large error.
-- **Water is over-predicted about fourfold**: of 75 points the model called water, 17 are water and 58 are plain ground (fields, tracks, yards, ground under crops).
-- "No misses found" for building and water means none turned up among the 150 points sampled from the two large strata; with these sample sizes a few percent of missed points cannot be excluded.
+- **Water is over-predicted three- to fourfold**: most points the model calls water are plain ground (fields, tracks, yards, ground under crops). Two features built on data voids (share of empty cells around a point, distance to the nearest void) did not fix it: precision moved from 23% to 28%, inside the noise. Cause not established; the training water is a single gravel-pit lake and the vendor's own water labels disagree with the check labels on a quarter of the points.
 - The vendor classification agrees with the same labels on 96.3% of points (plain share of the sample), i.e. it is not measurably better than the model.
 - On the 244 high-confidence labels alone accuracy is 99.7%; that is an upper bound, because it drops exactly the hard cases.
 
@@ -53,4 +62,4 @@ Overall accuracy: **97.9% ± 2.1** (95%, n = 299).
 
 - Whether a human labeller agrees with the AI labels; a spot check of 30-40 points would tell.
 - How the model transfers to the 2019, 2022, 2024 and 2025 flights of the same area.
-- Whether dropping the geometry features changes anything (it should make processing several times faster).
+- Why water fails, and whether a near-infrared orthophoto fixes it.

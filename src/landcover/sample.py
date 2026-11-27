@@ -12,7 +12,7 @@ import json
 
 import numpy as np
 
-from .accuracy import stratified_estimate
+from .accuracy import stratified_ratio_estimate
 from .classes import SCHEMES
 from .config import Config
 from .evaluate import pred_dir
@@ -69,7 +69,27 @@ def draw_sample(cfg: Config, per_class: int = 75, area: str = "validation") -> N
     print("allowed values in the 'label' column:", ", ".join(scheme.classes), "(or empty = cannot tell)")
 
 
-def evaluate_sample(cfg: Config) -> str:
+def _predictions_at(cfg: Config, scheme_name: str, points: dict[int, tuple[float, float, float]], area: str) -> dict[int, int]:
+    """Current model output at the sample points, found by matching coordinates in the processed tiles."""
+    found: dict[int, int] = {}
+    pdir = pred_dir(cfg, scheme_name, cfg.feature_set)
+    for tile in cfg.tiles(area):
+        t = load_tile(cfg, tile)
+        pred = np.load(pdir / f"{tile}.npy")
+        x, y, z = t["x"], t["y"], t["z"]
+        x0, x1, y0, y1 = x.min(), x.max(), y.min(), y.max()
+        for pid, (px, py, pz) in points.items():
+            if pid in found or not (x0 <= px <= x1 and y0 <= py <= y1):
+                continue
+            hit = np.flatnonzero((np.abs(x - px) < 0.006) & (np.abs(y - py) < 0.006) & (np.abs(z - pz) < 0.006))
+            if len(hit):
+                found[pid] = int(pred[hit[0]])
+    return found
+
+
+def evaluate_sample(cfg: Config, area: str = "validation") -> str:
+    """Accuracy of the CURRENT model against the labelled sample. The sample may have been drawn with
+    an earlier model: its strata and weights are kept, and ratio estimators handle the difference."""
     out = cfg.out_dir / "sample"
     key = json.loads((out / KEY_FILE).read_text())
     classes: list[str] = key["classes"]
@@ -77,8 +97,9 @@ def evaluate_sample(cfg: Config) -> str:
     scheme = SCHEMES[key["scheme"]]
     vendor = {p["id"]: int(scheme.labels(np.array([p["vendor_class"]], dtype=np.uint8))[0]) for p in key["points"]}
     k = len(classes)
-    cm = np.zeros((k, k))
-    agree_vendor = total_vendor = skipped = 0
+    labels: dict[int, int] = {}
+    coords: dict[int, tuple[float, float, float]] = {}
+    skipped = 0
     with (out / "to_label.csv").open() as fh:
         for row in csv.DictReader(fh):
             label = row["label"].strip()
@@ -87,25 +108,29 @@ def evaluate_sample(cfg: Config) -> str:
                 continue
             if label not in classes:
                 raise SystemExit(f"point {row['id']}: unknown class '{label}'")
-            pid, ref = int(row["id"]), classes.index(label)
-            cm[stratum[pid], ref] += 1
-            if vendor[pid] < k:
-                total_vendor += 1
-                agree_vendor += int(vendor[pid] == ref)
-    if cm.sum() == 0:
+            labels[int(row["id"])] = classes.index(label)
+            coords[int(row["id"])] = (float(row["x"]), float(row["y"]), float(row["z"]))
+    if not labels:
         raise SystemExit("No labelled points - fill in the 'label' column of to_label.csv")
-    est = stratified_estimate(cm, np.array(key["stratum_weights"]))
-    lines = ["# Accuracy against the manual check sample (Olofsson et al. 2014)", "",
-             f"Labelled points: {int(cm.sum())}, skipped: {skipped}", "",
+    current = _predictions_at(cfg, scheme.name, coords, area)
+    ids = [pid for pid in labels if pid in current]
+    est = stratified_ratio_estimate(
+        np.array([stratum[i] for i in ids]), np.array(key["stratum_weights"]),
+        np.array([current[i] for i in ids]), np.array([labels[i] for i in ids]), k)
+    with_vendor = [i for i in ids if vendor[i] < k]
+    agree_vendor = sum(vendor[i] == labels[i] for i in with_vendor)
+    lines = ["# Accuracy against the manual check sample", "",
+             "Stratified estimators (Olofsson et al. 2014; ratio form after Stehman 2014).", "",
+             f"Labelled points: {len(labels)}, matched to the current prediction: {len(ids)}, skipped (no label): {skipped}", "",
              f"Overall accuracy: **{100 * est.oa:.1f}% +/- {196 * est.oa_se:.1f}** (95%)", "",
              "| class | precision (user's) | recall (producer's) | share of area |", "|---|---|---|---|"]
     share = est.proportions.sum(axis=0)
     for i, name in enumerate(classes):
         lines.append(f"| {name} | {100 * est.precision[i]:.1f} +/- {196 * est.precision_se[i]:.1f} | "
                      f"{100 * est.recall[i]:.1f} +/- {196 * est.recall_se[i]:.1f} | {100 * share[i]:.1f}% |")
-    if total_vendor:
-        lines += ["", (f"For comparison: the vendor classification agrees with your labels on {100 * agree_vendor / total_vendor:.1f}% "
-                      f"of {total_vendor} points (plain share of the sample, no stratum weights - indicative only).")]
+    if with_vendor:
+        lines += ["", (f"For comparison: the vendor classification agrees with the labels on {100 * agree_vendor / len(with_vendor):.1f}% "
+                       f"of {len(with_vendor)} points (plain share of the sample, no stratum weights - indicative only).")]
     text = "\n".join(lines) + "\n"
     (out / "sample_report.md").write_text(text)
     print(text)

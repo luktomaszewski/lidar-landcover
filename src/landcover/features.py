@@ -7,14 +7,16 @@ Three groups:
   or scattered (tree crown);
 - contextual, from 1 m and 4 m grids: how many points, how high the cover reaches, what share
   of pulses gave multiple returns and what share reached the ground (a tree lets pulses through,
-  a roof does not).
+  a roof does not);
+- voids: water absorbs the beam, so it shows up mostly as cells WITHOUT returns. For every point:
+  the share of empty cells around it and the distance to the nearest empty patch.
 RGB features are a separate group because colour in GUGiK data comes from photos, not the scanner.
 """
 from __future__ import annotations
 
 import numpy as np
 from scipy import ndimage
-from scipy.spatial import cKDTree
+from scipy.spatial import ConvexHull, cKDTree
 
 from .cloud import Cloud
 from .ground import Grid
@@ -24,11 +26,12 @@ GEOMETRY = ["linearity", "planarity", "sphericity", "curvature", "verticality", 
 CELL1 = ["n1", "hag_max1", "int_mean1", "int_range1", "multi1", "ground1"]
 CELL4 = ["n4", "hag_max4", "hag_mean4", "hag_std4", "int_mean4", "multi4", "ground4"]
 RELATIVE = ["int_rel", "depth_below_top", "dem_slope", "dem_rel"]
+VOID = ["void_frac", "void_dist"]
 RGB = ["red", "green", "blue", "exg", "brightness"]
 
 FEATURE_SETS: dict[str, list[str]] = {
-    "lidar": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE,
-    "lidar+rgb": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + RGB,
+    "lidar": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + VOID,
+    "lidar+rgb": POINT + GEOMETRY + CELL1 + CELL4 + RELATIVE + VOID + RGB,
 }
 ALL = FEATURE_SETS["lidar+rgb"]
 
@@ -89,8 +92,33 @@ def knn_geometry(xyz: np.ndarray, query: np.ndarray, k: int, chunk: int = 400_00
     return out
 
 
+def void_features(cloud: Cloud, valid: np.ndarray, dem: Grid, window: float = 15.0, max_dist: float = 30.0) -> tuple[np.ndarray, np.ndarray]:
+    """Per point: share of empty 1 m cells within `window` metres and distance to the nearest empty patch.
+
+    Cells outside the footprint of the tile itself (its convex hull) are "unknown", not empty, so the
+    outer edge of the data does not look like water. Single empty cells are ignored (opening 3x3).
+    """
+    shape = dem.values.shape
+    rows, cols = dem.index(cloud.x[valid], cloud.y[valid])
+    occupied = np.zeros(shape, dtype=bool)
+    occupied[rows, cols] = True
+    # footprint of the core tile: convex hull of a thinned set of its points, tested per cell centre
+    core_xy = np.column_stack([cloud.x[cloud.core], cloud.y[cloud.core]])[::200]
+    hull = ConvexHull(core_xy)
+    cy, cx = np.mgrid[0 : shape[0], 0 : shape[1]]
+    centres = np.column_stack([dem.x0 + (cx.ravel() + 0.5) * dem.cell, dem.y0 + (cy.ravel() + 0.5) * dem.cell])
+    inside = np.all(centres @ hull.equations[:, :2].T + hull.equations[:, 2] <= 0.5, axis=1).reshape(shape)
+    empty = ndimage.binary_opening(~occupied & inside, structure=np.ones((3, 3), dtype=bool))
+    size = round(window / dem.cell) | 1
+    known = ndimage.uniform_filter(inside.astype(np.float32), size=size, mode="constant")
+    frac = ndimage.uniform_filter(empty.astype(np.float32), size=size, mode="constant") / np.maximum(known, 1e-6)
+    dist = ndimage.distance_transform_edt(~empty) * dem.cell if empty.any() else np.full(shape, max_dist)
+    r, c = dem.index(cloud.x, cloud.y)
+    return frac[r, c].astype(np.float32), np.minimum(dist[r, c], max_dist).astype(np.float32)
+
+
 def compute_features(
-    cloud: Cloud, hag: np.ndarray, is_ground: np.ndarray, valid: np.ndarray, dem: Grid, k: int
+    cloud: Cloud, hag: np.ndarray, is_ground: np.ndarray, valid: np.ndarray, dem: Grid, k: int, geometry_min_height: float = 0.0
 ) -> np.ndarray:
     """Feature matrix (float32) for `cloud.core` points. `valid` keeps noise out of neighbourhoods."""
     core = cloud.core
@@ -137,6 +165,8 @@ def compute_features(
     feats["dem_slope"] = slope.sample(cloud.x, cloud.y)
     feats["dem_rel"] = rel.sample(cloud.x, cloud.y)
 
+    feats["void_frac"], feats["void_dist"] = void_features(cloud, valid, dem)
+
     # --- colour
     r, g, b = cloud.rgb[:, 0], cloud.rgb[:, 1], cloud.rgb[:, 2]
     total = r + g + b + 1e-6
@@ -146,10 +176,17 @@ def compute_features(
 
     # --- neighbourhood geometry: build the tree on non-noise points, query the tile's own points
     xyz = np.column_stack([cloud.x[v] - dem.x0, cloud.y[v] - dem.y0, cloud.z[v]])
-    query = np.column_stack([cloud.x[core] - dem.x0, cloud.y[core] - dem.y0, cloud.z[core]])
-    geometry = knn_geometry(xyz, query, k)
+    # only points above `geometry_min_height`: near the ground the shape says nothing new and this is the slow step
+    wanted = core & (hag >= geometry_min_height)
+    query = np.column_stack([cloud.x[wanted] - dem.x0, cloud.y[wanted] - dem.y0, cloud.z[wanted]])
+    geometry = knn_geometry(xyz, query, k) if len(query) else {}
+    for name in GEOMETRY:
+        full = np.zeros(len(cloud), dtype=np.float32)
+        if len(query):
+            full[wanted] = geometry[name]
+        feats[name] = full
 
     X = np.empty((int(core.sum()), len(ALL)), dtype=np.float32)
     for j, name in enumerate(ALL):
-        X[:, j] = geometry[name] if name in geometry else np.asarray(feats[name], dtype=np.float32)[core]
+        X[:, j] = np.asarray(feats[name], dtype=np.float32)[core]
     return X

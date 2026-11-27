@@ -54,8 +54,8 @@ def train(cfg: Config, scheme_name: str | None = None, feature_set: str | None =
     counts = np.bincount(y, minlength=len(scheme.classes))
     print("training sample:", dict(zip(scheme.classes, counts.tolist(), strict=True)), flush=True)
     clf = HistGradientBoostingClassifier(
-        max_iter=300, learning_rate=0.1, max_leaf_nodes=63, min_samples_leaf=50, l2_regularization=1.0,
-        class_weight="balanced", early_stopping=True, validation_fraction=0.1, n_iter_no_change=15,
+        max_iter=cfg.trees, learning_rate=cfg.learning_rate, max_leaf_nodes=63, min_samples_leaf=50, l2_regularization=1.0,
+        class_weight="balanced", early_stopping=False,
         random_state=cfg.seed,
     )
     clf.fit(X, y)
