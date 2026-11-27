@@ -20,6 +20,7 @@ import rasterio
 import shapely
 from pyproj import Transformer
 from rasterio import features
+from scipy import ndimage
 from shapely.geometry import Polygon, shape
 
 from .config import Config
@@ -160,24 +161,32 @@ def check_cover(cfg: Config, area: str = "validation") -> str:
     hard = np.isin(road_attr["MATERIALNAWIERZCHNI"], HARD_SURFACES) & (width >= 3.0)
     # the middle of a paved carriageway: half the surveyed width minus a metre for position error
     paved = [g.buffer(max(w / 2 - 1.0, 0.5), cap_style="flat") for g, w, keep in zip(roads, width, hard, strict=True) if keep]
+    main_road = np.isin(road_attr["KLASADROGI"], ("droga zbiorcza", "droga główna", "droga główna ruchu przyśpieszonego", "droga ekspresowa", "autostrada"))
+    rails, _ = bdot_layer(cfg, "SKTR_L", bounds)
+    streams = [g for layer in ("SWRS_L", "SWKN_L", "SWRM_L") for g in bdot_layer(cfg, layer, bounds)[0]]
     reference = {
-        "water": burn(water), "forest": burn(forest), "building": burn(buildings),
+        "water": burn(water), "watercourse (line, 1 m each side)": burn([g.buffer(1.0, cap_style="flat") for g in streams]),
+        "forest": burn(forest), "building": burn(buildings),
         "arable land": burn([g for g, k in zip(fields_geom, kind, strict=True) if k == "uprawa na gruntach ornych"]),
         "grassland": burn([g for g, k in zip(fields_geom, kind, strict=True) if k == "roślinność trawiasta"]),
         "paved road (centre strip)": burn(paved),
+        "- of which collector roads and above": burn([p for p, m in zip(paved, main_road[hard], strict=True) if m]),
+        "- of which local and internal roads": burn([p for p, m in zip(paved, main_road[hard], strict=True) if not m]),
+        "railway track (1.5 m each side)": burn([g.buffer(1.5, cap_style="flat") for g in rails]),
     }
     codes = list(LEGEND)
+    covered = ndimage.binary_fill_holes(cover > 0)        # the surveyed area; cells without returns inside it count as "empty"
     lines = [f"# Land-cover map against BDOT10k, {area} area, {cfg.series} {cfg.year}", "",
              "BDOT10k is a reference here: not an input to the model and not ground truth. It is a 1:10 000 topographic",
              "database: generalised, updated on its own schedule, and its classes are land use as much as land cover.", "",
              "Each row: where BDOT10k has this class, what our map shows there (share of the row's area).", "",
-             "| BDOT10k class | area | " + " | ".join(LEGEND[c][0] for c in codes) + " |", "|---|---|" + "---|" * len(codes)]
+             "| BDOT10k class | area | " + " | ".join(LEGEND[c][0] for c in codes) + " | empty |", "|---|---|" + "---|" * (len(codes) + 1)]
     for name, mask in reference.items():
-        inside = mask & (cover > 0)
+        inside = mask & covered
         total = int(inside.sum())
         if not total:
             continue
-        share = [100 * int((cover[inside] == c).sum()) / total for c in codes]
+        share = [100 * int((cover[inside] == c).sum()) / total for c in (*codes, 0)]
         lines.append(f"| {name} | {total / 1e4:.2f} ha | " + " | ".join(f"{v:.0f}%" for v in share) + " |")
     text = "\n".join(lines) + "\n"
     (cfg.out_dir / f"{area}_landcover_vs_bdot.md").write_text(text)

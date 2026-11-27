@@ -16,6 +16,7 @@ from .classes import SCHEMES, to_las_codes
 from .config import Config
 from .evaluate import pred_dir
 from .landcover import LEGEND, landcover_codes
+from .overlay import apply_overlay, drop_stray_buildings, overlay_codes
 from .process import load_tile
 from .sentinel import composite_path
 from .surface import NAMES as SURFACE_NAMES
@@ -116,6 +117,8 @@ def make_products(cfg: Config, write_laz: bool = True) -> None:
             top_surface = np.zeros(shape, dtype=np.uint8)
             top_surface.flat[flat[order][last]] = np.concatenate(surfaces)[order][last]
         cover = landcover_codes(top_class, top_surface)
+        cover = drop_stray_buildings(cover, height)
+        cover = apply_overlay(cover, x0, y1, *overlay_codes(cfg, area))       # open water, sealed surfaces, railway
         _write(cfg.out_dir / f"{area}_landcover_1m.tif", cover, x0, y1, 1.0, 0,
                {0: (255, 255, 255, 0)} | {value: (*colour, 255) for value, (_, colour) in LEGEND.items()})
         _preview(cfg.out_dir / f"{area}_landcover.png", cover, f"Land cover, {area} area, {cfg.series} {cfg.year}")

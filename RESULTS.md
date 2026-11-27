@@ -186,12 +186,25 @@ Each row: where BDOT10k has the class, what our map shows (share of the row's ar
 |---|---|---|
 | building | 3.96 ha | building 92% |
 | forest | 44.6 ha | trees 90%, grassland 8% |
-| arable land | 75.6 ha | arable 73%, grassland 17%, trees 4% |
+| arable land | 75.7 ha | arable 73%, grassland 17%, trees 4% |
 | grassland | 61.1 ha | grassland 44%, trees 30%, arable 14%, shrubs 9% |
-| water | 2.15 ha | water 14%, trees 49%, arable 15%, grassland 12%, shrubs 11% |
-| paved road, centre strip | 1.39 ha | never-green ground 30%, arable 24%, grassland 20%, trees 11%, building 10%, water 4% |
+| water | 3.48 ha | water 47%, trees 30%, arable 9%, grassland 7%, shrubs 7% |
+| watercourse line, 1 m each side | 0.82 ha | water 37%, trees 50% |
+| paved road, centre strip: collector roads | 0.84 ha | sealed 72%, never-green 7%, water 6%, building 6%, arable 5% |
+| paved road, centre strip: local and internal | 0.55 ha | sealed 1%, grassland 46%, trees 25%, arable 12%, never-green 11% |
+| railway track, 1.5 m each side | 0.23 ha | railway ballast 91%, building 6% |
+
+Areas now include cells without any return inside the surveyed area (the earlier table left them out, which hid most of the water: 30% of mapped water had no returns).
+
+Three rules on a 0.5 m grid were added after the first comparison (`overlay.py`); before them the same rows read water 9%, watercourse 2%, collector roads 0% sealed and 16% building, railway 90% arable:
+
+- **Open water = cells without returns.** 1.7 ha of such cells, 88% of it within 3 m of mapped water. Growing water outwards from them at the water level was tried and dropped: recall rose to 54-60% while the share near mapped water fell to 45-51%.
+- **Sealed = dark in lidar intensity (under half the area's median ground intensity) and not green in the colour-infrared photo.** Finds the collector road (asphalt, 7 m). It does not find village streets: their surface returns 55-75% of the median, the same as dark soil. Thresholds up to 0.9 with a shape filter (strips under 8-12 m wide, over 30-60 m long) reached 12-48% of local streets while 16-31% of the detected area fell on arable fields, so they were not adopted.
+- **Railway ballast = the darkest sealed cells** (under 38% of the median). 98% of sealed cells on the mapped track and 0% on mapped roads fall on the right side - on one railway line; nothing says the threshold holds elsewhere.
+- Building cells in groups under 25 m2 or under 2.5 m high (vehicles) become "other"; on the collector road that took "building" from 16% to 6%.
+- Surface roughness (height spread of ground returns in a 0.5 m cell) is the same on asphalt and on fields (5 mm median) and separates nothing.
 
 - Buildings and forest agree well with an independent source.
-- Half of the mapped water lies under tree crowns, and the map shows the top of what is there.
+- A third of the mapped water lies under tree crowns, and the map shows the top of what is there; narrow streams in forest are not found.
 - BDOT10k "grassland" includes meadows with trees and gardens, so the 30% trees in that row is not all error.
-- Paved roads are not recovered; a tenth of their centre strip is called building.
+- All thresholds of the three rules were set on this area with BDOT10k in view; they are unchecked elsewhere.
