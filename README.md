@@ -27,6 +27,13 @@ Or step by step (`make <step>` does the same):
 
 `train` and `evaluate` accept `--scheme base|vendor` and `--features lidar|lidar+rgb`, so variants can be compared without editing the config.
 
+## Development
+
+```sh
+uv run pre-commit install      # once: lint, type check and tests run before every commit
+uv run pre-commit run --all-files
+```
+
 ## Class schemes
 
 Set in `config.toml` (`scheme = …`). Definitions live in `src/landcover/classes.py`; a new scheme is a few lines.
