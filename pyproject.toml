@@ -13,6 +13,7 @@ dependencies = [
     "joblib>=1.4",
     "matplotlib>=3.11.2",
     "pyproj>=3.8.0",
+    "shapely>=2.2.0",
 ]
 
 [project.scripts]

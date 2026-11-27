@@ -147,3 +147,7 @@ The classifier alone calls 1.6% of the validation points water, almost all of th
 ### Sealed surfaces (not solved)
 
 The colour-infrared orthophoto showed asphalt roads as dark, non-vegetated strips, so "dark in near infrared and not water" was tried as a paved class. Against the surface check sample it found 5 of 47 points labelled paved: concrete, paving stones and gravel are bright. Dropped.
+
+### Objects (March 2025, validation area)
+
+From the classified cloud: **227 building blocks** (median height 4.2 m, 8.5 ha of footprint) and **5935 trees** (tops of the canopy height model, with a crown radius). Not validated: no reference for either. Known weaknesses are listed in the README limitations.

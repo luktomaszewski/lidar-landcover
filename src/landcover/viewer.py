@@ -1,7 +1,8 @@
-"""Standalone 3D viewer: one HTML file with a thinned, classified point cloud embedded in it.
+"""Standalone 3D viewer: one HTML file with the classified cloud and the derived objects embedded.
 
+Layers: thinned point cloud coloured by land cover, terrain surface, building blocks, trees as cones.
 No server and no external libraries: open the file in a browser. Drag to rotate, shift-drag or
-right-drag to pan, wheel to zoom; the legend switches classes on and off.
+right-drag to pan, wheel to zoom; the panel switches layers and classes on and off.
 """
 from __future__ import annotations
 
@@ -9,50 +10,118 @@ import base64
 import json
 
 import numpy as np
+import shapely
 
-from .classes import SCHEMES
 from .config import Config
-from .evaluate import pred_dir
-from .landcover import LEGEND, landcover_codes
-from .process import load_tile
-from .products import final_codes
+from .landcover import LEGEND
+from .objects import CELL, Grids, build_objects
+
+TERRAIN_STEP = 4            # terrain surface uses every n-th cell of the 1 m grid
+TREE_COLOUR, TRUNK_SEGMENTS = (40, 130, 45), 6
+ROOF_COLOUR, WALL_COLOUR = (200, 60, 50), (225, 205, 190)
 
 
-def build_viewer(cfg: Config, area: str = "validation", max_points: int = 500_000) -> None:
+class Mesh:
+    """Triangles with a colour per vertex; coordinates relative to the scene centre."""
+
+    def __init__(self) -> None:
+        self.pos: list[np.ndarray] = []
+        self.col: list[np.ndarray] = []
+        self.idx: list[np.ndarray] = []
+        self.count = 0
+
+    def add(self, pos: np.ndarray, col: np.ndarray | tuple[int, ...], idx: np.ndarray) -> None:
+        self.pos.append(pos.astype(np.float32))
+        self.col.append(np.broadcast_to(np.asarray(col, dtype=np.uint8), (len(pos), 3)))
+        self.idx.append(idx.astype(np.uint32) + self.count)
+        self.count += len(pos)
+
+    def encoded(self) -> dict[str, str | int]:
+        if not self.pos:
+            return {"pos": "", "col": "", "idx": "", "triangles": 0}
+        idx = np.concatenate(self.idx)
+        enc = lambda a: base64.b64encode(np.ascontiguousarray(a).tobytes()).decode()
+        return {"pos": enc(np.concatenate(self.pos)), "col": enc(np.concatenate(self.col)), "idx": enc(idx), "triangles": len(idx) // 3}
+
+
+def terrain_mesh(g: Grids, centre: tuple[float, float, float]) -> Mesh:
+    z = g.terrain[::TERRAIN_STEP, ::TERRAIN_STEP]
+    cover = g.ground_cover[::TERRAIN_STEP, ::TERRAIN_STEP]
+    rows, cols = np.mgrid[0 : z.shape[0], 0 : z.shape[1]]
+    x, y = g.xy(rows * TERRAIN_STEP, cols * TERRAIN_STEP)
+    palette = np.zeros((16, 3), dtype=np.uint8)
+    for code, (_, colour) in LEGEND.items():
+        palette[code] = colour
+    pos = np.column_stack([x.ravel() - centre[0], y.ravel() - centre[1], z.ravel() - centre[2] - 0.15])   # just below the points
+    i = (rows[:-1, :-1] * z.shape[1] + cols[:-1, :-1]).ravel()
+    w = z.shape[1]
+    idx = np.column_stack([i, i + w, i + 1, i + 1, i + w, i + w + 1]).ravel()
+    mesh = Mesh()
+    mesh.add(pos, palette[cover.ravel()], idx)
+    return mesh
+
+
+def building_mesh(buildings: list[dict], centre: tuple[float, float, float]) -> Mesh:
+    mesh = Mesh()
+    for b in buildings:
+        ring = np.array(b["polygon"].exterior.coords)[:-1]
+        n = len(ring)
+        base, top = b["ground"] - centre[2], b["ground"] + b["height"] - centre[2]
+        xy = ring - np.array(centre[:2])
+        walls = np.vstack([np.column_stack([xy, np.full(n, base)]), np.column_stack([xy, np.full(n, top)])])
+        i = np.arange(n)
+        j = (i + 1) % n
+        mesh.add(walls, WALL_COLOUR, np.column_stack([i, j, i + n, j, j + n, i + n]).ravel())
+        for tri in shapely.constrained_delaunay_triangles(b["polygon"]).geoms:
+            corners = np.array(tri.exterior.coords)[:3] - np.array(centre[:2])
+            mesh.add(np.column_stack([corners, np.full(3, top)]), ROOF_COLOUR, np.arange(3))
+    return mesh
+
+
+def tree_mesh(trees: list[dict], centre: tuple[float, float, float], limit: int, seed: int) -> Mesh:
+    mesh = Mesh()
+    if len(trees) > limit:
+        keep = np.random.default_rng(seed).choice(len(trees), limit, replace=False)
+        trees = [trees[i] for i in keep]
+    angle = np.linspace(0, 2 * np.pi, TRUNK_SEGMENTS, endpoint=False)
+    i = np.arange(TRUNK_SEGMENTS)
+    cone = np.column_stack([i, (i + 1) % TRUNK_SEGMENTS, np.full(TRUNK_SEGMENTS, TRUNK_SEGMENTS)]).ravel()
+    for t in trees:
+        x, y, ground = t["x"] - centre[0], t["y"] - centre[1], t["ground"] - centre[2]
+        r, h = t["crown_radius"], t["height"]
+        ring = np.column_stack([x + r * np.cos(angle), y + r * np.sin(angle), np.full(TRUNK_SEGMENTS, ground + 0.35 * h)])
+        shade = 0.75 + 0.25 * min(h / 25.0, 1.0)             # taller trees slightly lighter, to read heights
+        mesh.add(np.vstack([ring, [x, y, ground + h]]), tuple(int(c * shade) for c in TREE_COLOUR), cone)
+    return mesh
+
+
+def build_viewer(cfg: Config, area: str = "validation", max_points: int = 300_000, max_trees: int = 15_000) -> None:
     rng = np.random.default_rng(cfg.seed)
-    preds = pred_dir(cfg, SCHEMES[cfg.scheme].name, cfg.feature_set)
-    xs, ys, zs, cs = [], [], [], []
-    tiles = cfg.tiles(area)
-    for tile in tiles:
-        t = load_tile(cfg, tile)
-        code, surface = final_codes(cfg, t, np.load(preds / f"{tile}.npy"))
-        cover = landcover_codes(code, surface)
-        keep = np.flatnonzero(cover > 0)
-        xs.append(t["x"][keep])
-        ys.append(t["y"][keep])
-        zs.append(t["z"][keep])
-        cs.append(cover[keep])
-    x, y, z, c = (np.concatenate(a) for a in (xs, ys, zs, cs))
+    points, grids, buildings, trees = build_objects(cfg, area)
+    c = points.cover
     shares = {code: float((c == code).mean()) for code in LEGEND}          # of all points, before thinning
-    # thin: buildings and water are rare, keep relatively more of them so they stay readable
-    weight = np.where(np.isin(c, (1, 2)), 4.0, 1.0)
-    chosen = rng.choice(len(x), min(max_points, len(x)), replace=False, p=weight / weight.sum())
-    x, y, z, c = x[chosen], y[chosen], z[chosen], c[chosen]
-    centre = (float(x.mean()), float(y.mean()), float(np.percentile(z, 2)))
-    pos = np.column_stack([x - centre[0], y - centre[1], z - centre[2]]).astype(np.float32)
+    weight = np.where(np.isin(c, (1, 2)), 4.0, 1.0)                       # rare classes stay readable
+    chosen = rng.choice(len(c), min(max_points, len(c)), replace=False, p=weight / weight.sum())
+    centre = (float(points.x.mean()), float(points.y.mean()), float(np.percentile(points.z, 2)))
+    pos = np.column_stack([points.x[chosen] - centre[0], points.y[chosen] - centre[1], points.z[chosen] - centre[2]]).astype(np.float32)
+    meshes = {"terrain": terrain_mesh(grids, centre), "buildings": building_mesh(buildings, centre),
+              "trees": tree_mesh(trees, centre, max_trees, cfg.seed)}
     meta = {
         "title": f"{area} area, {cfg.series} {cfg.year}",
         "count": len(pos),
         "radius": float(np.hypot(pos[:, 0], pos[:, 1]).max()),
-        "legend": [{"code": code, "name": name, "colour": list(colour), "share": shares[code]}
-                   for code, (name, colour) in LEGEND.items()],
+        "legend": [{"code": code, "name": name, "colour": list(colour), "share": shares[code]} for code, (name, colour) in LEGEND.items()],
+        "layers": [{"key": "terrain", "name": "terrain surface"}, {"key": "buildings", "name": f"building blocks ({len(buildings)})"},
+                   {"key": "trees", "name": f"trees ({min(len(trees), max_trees)} of {len(trees)})"}],
+        "cell": CELL * TERRAIN_STEP,
     }
-    html = (TEMPLATE.replace("__META__", json.dumps(meta))
+    data = {key: mesh.encoded() for key, mesh in meshes.items()}
+    html = (TEMPLATE.replace("__META__", json.dumps(meta)).replace("__MESHES__", json.dumps(data))
             .replace("__POS__", base64.b64encode(pos.tobytes()).decode())
-            .replace("__CLS__", base64.b64encode(c.astype(np.uint8).tobytes()).decode()))
+            .replace("__CLS__", base64.b64encode(c[chosen].astype(np.uint8).tobytes()).decode()))
     path = cfg.out_dir / f"{area}_viewer.html"
     path.write_text(html)
-    print(f"{len(pos):,} points -> {path} ({path.stat().st_size / 1e6:.1f} MB)")
+    print(f"{len(pos):,} points, {len(buildings)} buildings, {min(len(trees), max_trees)} trees -> {path} ({path.stat().st_size / 1e6:.1f} MB)")
 
 
 TEMPLATE = r"""<!doctype html>
@@ -69,19 +138,22 @@ TEMPLATE = r"""<!doctype html>
   .ctl { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
   .ctl input { flex: 1; }
   #help { opacity: .6; margin-top: 8px; font-size: 12px; }
+  hr { border: 0; border-top: 1px solid #3a3f47; margin: 6px 0; }
 </style></head><body>
 <canvas id="c"></canvas>
-<div id="panel"><h1 id="title"></h1><div id="legend"></div>
+<div id="panel"><h1 id="title"></h1><div id="layers"></div><hr><div id="legend"></div>
   <div class="ctl"><span>point size</span><input id="size" type="range" min="1" max="6" step="0.5" value="2"></div>
   <div class="ctl"><span>height &times;</span><input id="zscale" type="range" min="1" max="5" step="0.5" value="1"></div>
   <div id="help">drag: rotate &middot; shift-drag or right-drag: pan &middot; wheel: zoom</div></div>
 <script>
 const META = __META__;
+const MESHES = __MESHES__;
 const bytes = s => Uint8Array.from(atob(s), ch => ch.charCodeAt(0));
 const pos = new Float32Array(bytes("__POS__").buffer);
 const cls = bytes("__CLS__");
 const canvas = document.getElementById("c");
 const gl = canvas.getContext("webgl", {antialias: true});
+gl.getExtension("OES_element_index_uint"); gl.getExtension("OES_standard_derivatives");
 const vs = `attribute vec3 p; attribute float k; uniform mat4 m; uniform float size, zs; uniform vec3 pal[9]; uniform float on[9]; varying vec3 col; varying float vis;
   void main(){ int i = int(k + 0.5); vec3 c = vec3(1.0); float v = 0.0;
     for (int j = 0; j < 9; j++) { if (j == i) { c = pal[j]; v = on[j]; } }
@@ -90,10 +162,25 @@ const fs = `precision mediump float; varying vec3 col; varying float vis; void m
 function shader(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
 const prog = gl.createProgram(); gl.attachShader(prog, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, fs));
-gl.linkProgram(prog); gl.useProgram(prog);
-function buffer(data, name, n){ const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-  const loc = gl.getAttribLocation(prog, name); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 0, 0); }
-buffer(pos, "p", 3); buffer(Float32Array.from(cls), "k", 1);
+gl.linkProgram(prog);
+const make = (data, target) => { const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, data, gl.STATIC_DRAW); return b; };
+const pointPos = make(pos, gl.ARRAY_BUFFER), pointCls = make(Float32Array.from(cls), gl.ARRAY_BUFFER);
+// meshes: flat shading from screen-space derivatives, so no normals need to be stored
+const mvs = `attribute vec3 p; attribute vec3 c; uniform mat4 m; uniform float zs; varying vec3 col; varying vec3 wp;
+  void main(){ vec3 q = vec3(p.x, p.y, p.z * zs); col = c; wp = q; gl_Position = m * vec4(q, 1.0); }`;
+const mfs = `#extension GL_OES_standard_derivatives : enable
+  precision mediump float; varying vec3 col; varying vec3 wp;
+  void main(){ vec3 n = normalize(cross(dFdx(wp), dFdy(wp))); float l = 0.55 + 0.45 * abs(dot(n, normalize(vec3(0.4, 0.3, 0.85))));
+    gl_FragColor = vec4(col * l, 1.0); }`;
+const mprog = gl.createProgram(); gl.attachShader(mprog, shader(gl.VERTEX_SHADER, mvs)); gl.attachShader(mprog, shader(gl.FRAGMENT_SHADER, mfs)); gl.linkProgram(mprog);
+const layers = {points: {on: true}};
+for (const item of META.layers) { const d = MESHES[item.key]; if (!d.triangles) continue;
+  layers[item.key] = {on: true, pos: make(new Float32Array(bytes(d.pos).buffer), gl.ARRAY_BUFFER), col: make(bytes(d.col), gl.ARRAY_BUFFER),
+    idx: make(new Uint32Array(bytes(d.idx).buffer), gl.ELEMENT_ARRAY_BUFFER), n: d.triangles * 3}; }
+const layerBox = document.getElementById("layers");
+for (const item of [{key: "points", name: "point cloud"}, ...META.layers]) { if (!layers[item.key]) continue;
+  const row = document.createElement("label"); row.className = "row"; row.innerHTML = `<input type="checkbox" checked><span>${item.name}</span>`;
+  row.querySelector("input").onchange = e => { layers[item.key].on = e.target.checked; draw(); }; layerBox.appendChild(row); }
 const pal = new Float32Array(27).fill(1), on = new Float32Array(9).fill(0);
 document.getElementById("title").textContent = META.title + " – " + META.count.toLocaleString() + " points";
 const legend = document.getElementById("legend");
@@ -121,9 +208,22 @@ function draw(){ const dpr = window.devicePixelRatio || 1, w = canvas.clientWidt
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   gl.viewport(0, 0, w, h); gl.clearColor(0.078, 0.09, 0.11, 1); gl.enable(gl.DEPTH_TEST); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   const m = mul(perspective(0.8, w / h, dist * 0.01, dist * 20 + META.radius * 4), view());
+  const zs = document.getElementById("zscale").value;
+  gl.useProgram(mprog);
+  gl.uniformMatrix4fv(gl.getUniformLocation(mprog, "m"), false, m); gl.uniform1f(gl.getUniformLocation(mprog, "zs"), zs);
+  const mp = gl.getAttribLocation(mprog, "p"), mc = gl.getAttribLocation(mprog, "c");
+  for (const key of ["terrain", "buildings", "trees"]) { const L = layers[key]; if (!L || !L.on) continue;
+    gl.bindBuffer(gl.ARRAY_BUFFER, L.pos); gl.enableVertexAttribArray(mp); gl.vertexAttribPointer(mp, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, L.col); gl.enableVertexAttribArray(mc); gl.vertexAttribPointer(mc, 3, gl.UNSIGNED_BYTE, true, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, L.idx); gl.drawElements(gl.TRIANGLES, L.n, gl.UNSIGNED_INT, 0); }
+  if (!layers.points.on) return;
+  gl.useProgram(prog);
+  const pp = gl.getAttribLocation(prog, "p"), pk = gl.getAttribLocation(prog, "k");
+  gl.bindBuffer(gl.ARRAY_BUFFER, pointPos); gl.enableVertexAttribArray(pp); gl.vertexAttribPointer(pp, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, pointCls); gl.enableVertexAttribArray(pk); gl.vertexAttribPointer(pk, 1, gl.FLOAT, false, 0, 0);
   gl.uniformMatrix4fv(gl.getUniformLocation(prog, "m"), false, m);
   gl.uniform1f(gl.getUniformLocation(prog, "size"), document.getElementById("size").value * dpr);
-  gl.uniform1f(gl.getUniformLocation(prog, "zs"), document.getElementById("zscale").value);
+  gl.uniform1f(gl.getUniformLocation(prog, "zs"), zs);
   gl.uniform3fv(gl.getUniformLocation(prog, "pal"), pal); gl.uniform1fv(gl.getUniformLocation(prog, "on"), on);
   gl.drawArrays(gl.POINTS, 0, cls.length); }
 let drag = null;
