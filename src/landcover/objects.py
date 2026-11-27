@@ -35,9 +35,12 @@ MIN_BUILDING_AREA = 25.0     # m2
 MIN_BUILDING_WIDTH = 4.0     # m: narrower groups are fences, embankment edges, vehicles
 MIN_BUILDING_HEIGHT = 2.5    # m
 MIN_ROOF_FIT = 0.6           # share of the top surface that must lie on its roof face; below this it is not a roof
+MAX_SEE_THROUGH = 0.20       # share of returns from the ground under the object; above this it is a tree clump, not a building
+SOLID = 0.06                 # see-through share below which an object without roof planes is still a structure (a ruin)
 MIN_TREE_HEIGHT = 4.0        # m: lower woody vegetation stays in the map as shrubs, without a tree model
 TREE_WINDOW = 7              # cells: a tree top is the highest canopy cell within this window
 MAX_CROWN_RADIUS = 8.0       # m
+MIN_BELOW = 0.10             # share of a tree's returns from below 70% of its height; less is a wire or a pole top
 
 
 @dataclass
@@ -81,6 +84,8 @@ class Grids:
     canopy_rgb: np.ndarray     # mean photo colour of tree points
     covered: np.ndarray        # False outside the data (the grid is the bounding box of an irregular area)
     crown_base: np.ndarray     # lowest tree point above ground per cell (0 where none)
+    low_count: np.ndarray      # returns from within 0.5 m of the ground per cell
+    point_count: np.ndarray    # all returns per cell
 
     def xy(self, rows: np.ndarray, cols: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         return self.x0 + (cols + 0.5) * CELL, self.y1 - (rows + 0.5) * CELL
@@ -124,7 +129,7 @@ def make_grids(p: AreaPoints) -> Grids:
                  np.bincount(flat[is_building], minlength=size).reshape(shape), ground_cover,
                  mean_colour(low), mean_colour(is_building), mean_colour(is_tree),
                  ndimage.binary_closing(np.bincount(flat, minlength=size).reshape(shape) > 0, structure=np.ones((9, 9), bool)),
-                 crown_base)
+                 crown_base, np.bincount(flat[p.hag < 0.5], minlength=size).reshape(shape), np.bincount(flat, minlength=size).reshape(shape))
 
 
 SPLIT_CORE = 2.5             # m: a building's core is everything at least this far inside its outline
@@ -176,14 +181,40 @@ def find_buildings(g: Grids) -> tuple[list[dict], np.ndarray]:
     return buildings, labels
 
 
-def find_trees(g: Grids) -> list[dict]:
-    smooth = ndimage.gaussian_filter(g.canopy, sigma=1.0)
-    tops = (smooth == ndimage.maximum_filter(smooth, size=TREE_WINDOW)) & (g.canopy >= MIN_TREE_HEIGHT)
+CROWN_LEVELS = np.array([0.0, 0.15, 0.35, 0.55, 0.75, 0.9])   # rings of the crown model, as a share of the crown depth
+CROWN_SECTORS = 8
+DEFAULT_PROFILE = np.array([0.30, 0.78, 1.00, 0.80, 0.50, 0.25])  # used where a ring has too few returns to measure
+
+
+def _group_percentile(key: np.ndarray, value: np.ndarray, groups: int, q: float, min_count: int) -> np.ndarray:
+    """q-th percentile of `value` for every group id in `key`; NaN where a group has under `min_count` members."""
+    order = np.lexsort((value, key))
+    key, value = key[order], value[order]
+    count = np.bincount(key, minlength=groups)
+    start = np.r_[0, np.cumsum(count)[:-1]]
+    out = np.full(groups, np.nan, dtype=np.float32)
+    ok = count >= min_count
+    out[ok] = value[(start[ok] + q * (count[ok] - 1)).astype(np.int64)]
+    return out
+
+
+def find_trees(p: AreaPoints, g: Grids) -> list[dict]:
+    """Single trees: tops from the canopy height model, crowns by watershed, crown shape from the returns.
+
+    Each tree gets the radius of its crown measured at six heights in eight directions, so a crown
+    comes out lopsided, narrow or wide as scanned. In closed forest neighbouring crowns share
+    returns and the count of trees is approximate.
+    """
+    # a wire or a pole is one cell wide: the canopy has to be at least 2 x 2 m to count
+    solid = ndimage.binary_opening(g.canopy >= 2.0, structure=np.ones((2, 2), bool))
+    canopy = np.where(solid, g.canopy, 0.0)
+    smooth = ndimage.gaussian_filter(canopy, sigma=1.0)
+    tops = (smooth == ndimage.maximum_filter(smooth, size=TREE_WINDOW)) & (canopy >= MIN_TREE_HEIGHT)
     rows, cols = np.nonzero(tops)
     if not len(rows):
         return []
     # a big crown has several bumps: drop a top if a taller one stands closer than a crown of its size allows
-    height = g.canopy[rows, cols]
+    height = canopy[rows, cols]
     order = np.argsort(-height)
     rows, cols, height = rows[order], cols[order], height[order]
     tree = cKDTree(np.column_stack([rows, cols]))
@@ -193,30 +224,80 @@ def find_trees(g: Grids) -> list[dict]:
             for j in tree.query_ball_point([rows[i], cols[i]], (1.5 + 0.12 * height[i]) / CELL):
                 if j > i:
                     keep[j] = False
-    rows, cols = rows[keep], cols[keep]
-    # crown radius: canopy cells are assigned to the nearest top; radius of a circle of that area
-    crows, ccols = np.nonzero(g.canopy >= 2.0)
-    _, nearest = cKDTree(np.column_stack([rows, cols])).query(np.column_stack([crows, ccols]))
-    area = np.bincount(nearest, minlength=len(rows)) * CELL * CELL
+    rows, cols, height = rows[keep], cols[keep], height[keep]
+    n = len(rows)
+
+    # crowns: every canopy cell climbs the smoothed canopy surface to the summit above it; a summit
+    # that is not a tree top of its own (a bump on a big crown) belongs to the nearest top
+    inside = canopy >= 2.0
+    padded = np.pad(np.where(inside, smooth, -1.0), 1, constant_values=-1.0)
+    shifts = [(dr, dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1)]
+    around = np.stack([padded[1 + dr : 1 + dr + g.shape[0], 1 + dc : 1 + dc + g.shape[1]] for dr, dc in shifts])
+    best = around.argmax(axis=0)
+    best[around.max(axis=0) <= smooth] = 4                                # nothing higher around: stay
+    grid_rows, grid_cols = np.indices(g.shape)
+    uphill = ((grid_rows + np.array([d[0] for d in shifts])[best]) * g.shape[1] + grid_cols + np.array([d[1] for d in shifts])[best]).ravel()
+    for _ in range(12):                                                   # pointer jumping: paths of up to 4096 cells
+        uphill = uphill[uphill]
+    summit_rows, summit_cols = np.divmod(uphill.reshape(g.shape), g.shape[1])
+    _, nearest_top = cKDTree(np.column_stack([rows, cols])).query(np.column_stack([summit_rows[inside], summit_cols[inside]]))
+    crowns = np.zeros(g.shape, dtype=np.int32)
+    crowns[inside] = nearest_top + 1
+    far = np.hypot(*(np.indices(g.shape) - np.stack([rows, cols])[:, np.maximum(crowns, 1) - 1])) * CELL > MAX_CROWN_RADIUS
+    crowns[far] = 0
+    area = np.bincount(crowns.ravel(), minlength=n + 1)[1:] * CELL * CELL
     radius = np.clip(np.sqrt(area / np.pi), 1.0, MAX_CROWN_RADIUS)
-    if len(rows) > 1:                                                    # crowns of neighbours may touch, not swallow each other
-        spacing, _ = cKDTree(np.column_stack([rows, cols])).query(np.column_stack([rows, cols]), k=2)
-        radius = np.minimum(radius, np.maximum(0.65 * spacing[:, 1] * CELL, 1.0))
-    # crown base: typical lowest tree return among the cells of this crown
-    has_base = g.crown_base[crows, ccols] > 0
-    order = np.argsort(nearest[has_base], kind="stable")
-    owner, values = nearest[has_base][order], g.crown_base[crows, ccols][has_base][order]
-    starts = np.flatnonzero(np.r_[True, owner[1:] != owner[:-1]])
-    base = np.zeros(len(rows), dtype=np.float32)
-    base[owner[starts]] = [np.percentile(chunk, 25) for chunk in np.split(values, starts[1:])]
-    x, y = g.xy(rows, cols)
-    return [{"x": round(float(x[i]), 2), "y": round(float(y[i]), 2), "ground": round(float(g.terrain[rows[i], cols[i]]), 2),
-             "height": round(float(g.canopy[rows[i], cols[i]]), 2), "crown_radius": round(float(radius[i]), 2),
-             "crown_base": round(float(min(base[i], 0.8 * g.canopy[rows[i], cols[i]])), 2),
-             "rgb": [int(v) for v in g.canopy_rgb[rows[i], cols[i]]]} for i in range(len(rows))]
+
+    # returns of each tree: tree points in the cells of its crown
+    woody = np.flatnonzero((p.cover == 3) & (p.hag >= 1.0))
+    prow = np.clip(((g.y1 - p.y[woody]) / CELL).astype(np.int64), 0, g.shape[0] - 1)
+    pcol = np.clip(((p.x[woody] - g.x0) / CELL).astype(np.int64), 0, g.shape[1] - 1)
+    owner = crowns[prow, pcol] - 1
+    woody, owner = woody[owner >= 0], owner[owner >= 0]
+    hag = p.hag[woody]
+    returns = np.bincount(owner, minlength=n)
+    base = np.nan_to_num(_group_percentile(owner, hag, n, 0.25, 5), nan=0.0)   # below it: trunk and undergrowth
+    base = np.clip(base, 1.0, 0.7 * height)
+    top_x, top_y = g.xy(rows, cols)
+    dx, dy = p.x[woody] - top_x[owner], p.y[woody] - top_y[owner]
+    share = np.clip((hag - base[owner]) / np.maximum(height[owner] - base[owner], 0.5), 0.0, 1.0)
+    # share of the returns that come from below 70% of the height: branches and trunk; under a wire there is air
+    below = np.bincount(owner[hag < 0.7 * height[owner]], minlength=n) / np.maximum(returns, 1)
+    edges = np.r_[(CROWN_LEVELS[1:] + CROWN_LEVELS[:-1]) / 2, 1.01]
+    level = np.searchsorted(edges, share, side="right").clip(0, len(CROWN_LEVELS) - 1)
+    sector = (np.floor(np.arctan2(dy, dx) / (2 * np.pi) * CROWN_SECTORS).astype(np.int64)) % CROWN_SECTORS
+    dist = np.hypot(dx, dy).astype(np.float32)
+    n_levels = len(CROWN_LEVELS)
+    by_sector = _group_percentile((owner * n_levels + level) * CROWN_SECTORS + sector, dist, n * n_levels * CROWN_SECTORS, 0.75, 4)
+    by_sector = by_sector.reshape(n, n_levels, CROWN_SECTORS)
+    by_level = _group_percentile(owner * n_levels + level, dist, n * n_levels, 0.75, 6).reshape(n, n_levels)
+    by_level = np.where(np.isnan(by_level), DEFAULT_PROFILE[None, :] * radius[:, None], by_level)
+    profile = np.where(np.isnan(by_sector), by_level[:, :, None], by_sector)
+    profile = (np.roll(profile, 1, axis=2) + 2 * profile + np.roll(profile, -1, axis=2)) / 4      # no spikes between directions
+    # the lowest ring closes the crown and the highest leads to the tip: neither may be the widest
+    widest = profile[:, 1:-1].max(axis=1)
+    profile[:, 0] = np.minimum(profile[:, 0], 0.45 * widest)
+    profile[:, -1] = np.minimum(profile[:, -1], 0.6 * widest)
+    profile = np.clip(profile, 0.3, np.minimum(MAX_CROWN_RADIUS, 0.7 * height)[:, None, None])
+
+    return [{"x": round(float(top_x[i]), 2), "y": round(float(top_y[i]), 2), "ground": round(float(g.terrain[rows[i], cols[i]]), 2),
+             "height": round(float(height[i]), 2), "crown_radius": round(float(radius[i]), 2), "crown_base": round(float(base[i]), 2),
+             "crown_area": float(area[i]), "returns": int(returns[i]), "below": round(float(below[i]), 3), "profile": profile[i],
+             "rgb": [int(v) for v in g.canopy_rgb[rows[i], cols[i]]]} for i in range(n) if below[i] >= MIN_BELOW]
 
 
-def add_roofs(p: AreaPoints, g: Grids, buildings: list[dict], labels: np.ndarray, seed: int) -> None:
+def see_through(g: Grids, cells: np.ndarray) -> float:
+    """Share of returns that reached the ground under the raised part of an object.
+
+    A roof or a wall stops the beam; bare tree crowns let a large part of it through. Edge cells are
+    left out, because there the beam passes beside the wall."""
+    inner = ndimage.binary_erosion(cells) & (np.maximum(g.roof, g.canopy) >= MIN_BUILDING_HEIGHT)
+    if not inner.any():
+        return 1.0
+    return float(g.low_count[inner].sum() / max(int(g.point_count[inner].sum()), 1))
+
+
+def add_roofs(p: AreaPoints, g: Grids, buildings: list[dict], labels: np.ndarray, seed: int, levels: bool = False) -> None:
     """Model the roof of every building from its own points; adds `faces` to each building dict."""
     is_building = p.cover == 2
     rows = np.clip(((g.y1 - p.y[is_building]) / CELL).astype(np.int64), 0, g.shape[0] - 1)
@@ -231,7 +312,7 @@ def add_roofs(p: AreaPoints, g: Grids, buildings: list[dict], labels: np.ndarray
         sel = index[lo:hi]
         # heights relative to the building's own ground level, so the roof is not tilted by sloping terrain
         height = p.z[sel] - b["ground"]
-        b["faces"], b["quality"] = (model_roof(p.x[sel], p.y[sel], height, p.rgb[sel], b["polygon"], rng) if len(sel) >= 50
+        b["faces"], b["quality"] = (model_roof(p.x[sel], p.y[sel], height, p.rgb[sel], b["polygon"], rng, levels) if len(sel) >= 50
                                     else ([], {"fit": 0.0, "coverage": 0.0, "area_per_face": 0.0}))
 
 
@@ -243,15 +324,36 @@ def _geojson(path: Path, name: str, feats: list[dict]) -> None:
 def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Grids, list[dict], list[dict], np.ndarray]:
     points = load_area(cfg, area)
     grids = make_grids(points)
-    (buildings, labels), trees = find_buildings(grids), find_trees(grids)
+    buildings, labels = find_buildings(grids)
     add_roofs(points, grids, buildings, labels, cfg.seed)
-    # things classified as building whose top is not made of planes (tree clumps, mostly) are not modelled
+    # Two tests decide what is modelled. A building stops the laser beam: where much of it reaches the
+    # ground underneath, the object is a clump of trees. And a roof is made of planes: an object that
+    # is solid but has none is modelled as flat levels (a ruin, an industrial structure).
     candidates = len(buildings)
-    rejected = [b for b in buildings if b["quality"]["fit"] < MIN_ROOF_FIT or not b["faces"]]
-    buildings = [b for b in buildings if b["quality"]["fit"] >= MIN_ROOF_FIT and b["faces"]]
+    for b in buildings:
+        b["see_through"] = round(see_through(grids, labels == b["label"]), 3)
+        planar = b["quality"]["fit"] >= MIN_ROOF_FIT and bool(b["faces"])
+        b["kind"] = ("roof" if planar and b["see_through"] <= MAX_SEE_THROUGH else
+                     "levels" if not planar and b["see_through"] <= SOLID else "rejected")
+    irregular = [b for b in buildings if b["kind"] == "levels"]
+    add_roofs(points, grids, irregular, labels, cfg.seed, levels=True)
+    for b in irregular:
+        if not b["faces"]:
+            b["kind"] = "rejected"
+    rejected = [b for b in buildings if b["kind"] == "rejected"]
+    buildings = [b for b in buildings if b["kind"] != "rejected"]
+    # Points classified as building that ended up in no building (vehicles, yard clutter, the rejected
+    # clumps) are moved to "other", so that the cloud and the objects tell the same story.
+    kept = ndimage.binary_dilation(np.isin(labels, [b["label"] for b in buildings]))
+    rows = np.clip(((grids.y1 - points.y) / CELL).astype(np.int64), 0, grids.shape[0] - 1)
+    cols = np.clip(((points.x - grids.x0) / CELL).astype(np.int64), 0, grids.shape[1] - 1)
+    stray = (points.cover == 2) & ~kept[rows, cols]
+    points.cover[stray] = 8
+    trees = find_trees(points, grids)
     _geojson(cfg.out_dir / f"{area}_buildings.geojson", "buildings", [
         {"type": "Feature", "geometry": shapely.geometry.mapping(b["polygon"]),
-         "properties": {"height": b["height"], "ground": b["ground"], "area": b["area"], "roof_like": roof_like, **b["quality"]}}
+         "properties": {"height": b["height"], "ground": b["ground"], "area": b["area"], "roof_like": roof_like, "kind": b["kind"],
+                        "see_through": b["see_through"], **b["quality"]}}
         for roof_like, group in ((True, buildings), (False, rejected)) for b in group])
     _geojson(cfg.out_dir / f"{area}_roofs.geojson", "roofs", [
         {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[[round(float(x), 2), round(float(y), 2), round(float(z + b["ground"]), 2)] for x, y, z in f["ring"]]]},
@@ -259,11 +361,13 @@ def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Gr
         for i, b in enumerate(buildings) for f in b["faces"]])
     _geojson(cfg.out_dir / f"{area}_trees.geojson", "trees", [
         {"type": "Feature", "geometry": {"type": "Point", "coordinates": [t["x"], t["y"]]},
-         "properties": {"height": t["height"], "ground": t["ground"], "crown_radius": t["crown_radius"], "crown_base": t["crown_base"]}} for t in trees])
+         "properties": {"height": t["height"], "ground": t["ground"], "crown_radius": t["crown_radius"], "crown_base": t["crown_base"],
+                        "crown_area": t["crown_area"], "returns": t["returns"]}} for t in trees])
     heights = np.array([b["height"] for b in buildings]) if buildings else np.zeros(1)
     faces = [f for b in buildings for f in b["faces"]]
     pitched = sum(1 for f in faces if f["slope"] > 10)
-    print(f"{area}: {candidates} building candidates, {len(rejected)} rejected as not roof-like", flush=True)
+    print(f"{area}: {candidates} building candidates, {len(rejected)} rejected, {len(irregular) - sum(b['kind'] == 'rejected' for b in irregular)} modelled as flat levels; "
+          f"{int(stray.sum()):,} stray building points moved to 'other'", flush=True)
     print(f"{area}: {len(buildings)} buildings (median height {np.median(heights):.1f} m, footprint {sum(b['area'] for b in buildings) / 1e4:.2f} ha, "
           f"{len(faces)} roof faces, {pitched} of them pitched), "
           f"{len(trees)} trees -> {cfg.out_dir}", flush=True)

@@ -31,6 +31,8 @@ MERGE_ANGLE = 10.0         # degrees: planes closer than this in direction ...
 MERGE_OFFSET = 0.35        # ... and this close in height are one face
 MAX_SLOPE = 3.0            # rise over run: steeper "planes" are walls or noise
 SIMPLIFY = 1.0             # m: steps smaller than this are straightened
+LEVEL_BIN = 0.25           # m: histogram step when a structure is cut into flat levels
+LEVEL_GAP = 1.5            # m: levels closer than this are one level
 
 
 def _fit(u: np.ndarray, v: np.ndarray, z: np.ndarray) -> np.ndarray:
@@ -68,6 +70,19 @@ def _ransac_planes(u: np.ndarray, v: np.ndarray, z: np.ndarray, rng: np.random.G
     if not planes:                                                       # nothing planar: one flat roof at the typical height
         planes.append(np.array([0.0, 0.0, float(np.median(z))]))
     return _merge_similar(planes, u, v, z)
+
+
+def _height_levels(z: np.ndarray) -> list[np.ndarray]:
+    """Flat levels of a structure that has no roof planes (a ruin, a plant, a building site):
+    the peaks of the histogram of top-surface heights, each returned as a horizontal plane."""
+    edges = np.arange(z.min(), z.max() + 2 * LEVEL_BIN, LEVEL_BIN)
+    hist = ndimage.gaussian_filter1d(np.histogram(z, edges)[0].astype(float), 1.5, mode="constant")
+    window = 2 * int(LEVEL_GAP / LEVEL_BIN) + 1
+    peaks = np.flatnonzero((hist == ndimage.maximum_filter1d(hist, window, mode="constant")) & (hist >= 0.01 * hist.sum()))
+    peaks = peaks[np.argsort(-hist[peaks])][:MAX_PLANES]
+    if not len(peaks):
+        return [np.array([0.0, 0.0, float(np.median(z))])]
+    return [np.array([0.0, 0.0, float(edges[k] + LEVEL_BIN / 2)]) for k in sorted(peaks)]
 
 
 def _merge_similar(planes: list[np.ndarray], u: np.ndarray, v: np.ndarray, z: np.ndarray) -> list[np.ndarray]:
@@ -136,8 +151,11 @@ def _straighten_ridges(label: np.ndarray, planes: list[np.ndarray], u0: float, v
 
 
 def model_roof(x: np.ndarray, y: np.ndarray, hag: np.ndarray, rgb: np.ndarray, polygon: shapely.Polygon,
-               rng: np.random.Generator) -> tuple[list[dict], dict[str, float]]:
+               rng: np.random.Generator, levels: bool = False) -> tuple[list[dict], dict[str, float]]:
     """Roof faces of one building and how roof-like it is.
+
+    With `levels` the top surface is not searched for planes but cut into flat levels: the model for
+    structures that are solid but have no roof to speak of (walls of a ruin, for one).
 
     Each face: polygon in map coordinates, plane, height at every vertex. The quality numbers say what
     share of the top surface lies on its face (`fit`), what share of the footprint has returns at all
@@ -177,7 +195,7 @@ def model_roof(x: np.ndarray, y: np.ndarray, hag: np.ndarray, rgb: np.ndarray, p
     rr, cc = np.nonzero(has & footprint)
     cu, cv = u0 + (cc + 0.5) * CELL, v1 - (rr + 0.5) * CELL
     limit = int(np.clip(footprint.sum() * CELL * CELL / AREA_PER_PLANE, 2, MAX_PLANES))
-    planes = _ransac_planes(cu, cv, top[rr, cc], rng, limit)
+    planes = _height_levels(top[rr, cc]) if levels else _ransac_planes(cu, cv, top[rr, cc], rng, limit)
 
     # every footprint cell goes to the plane that fits it best; cells without data take their neighbours' plane
     residual = np.stack([np.abs(p[0] * cu + p[1] * cv + p[2] - top[rr, cc]) for p in planes])
@@ -187,8 +205,9 @@ def model_roof(x: np.ndarray, y: np.ndarray, hag: np.ndarray, rgb: np.ndarray, p
     votes = np.stack([ndimage.uniform_filter((label == k + 1).astype(np.float32), size=7) for k in range(len(planes))])
     label = np.where(footprint, votes.argmax(axis=0) + 1, 0).astype(np.int32)
     label = _absorb_small(label, footprint, len(planes))
-    label = _straighten_ridges(label, planes, u0, v1)
-    label = _absorb_small(label, footprint, len(planes))
+    if not levels:
+        label = _straighten_ridges(label, planes, u0, v1)
+        label = _absorb_small(label, footprint, len(planes))
 
     # groups of cells -> polygons in the building frame; simplified together so shared edges stay shared
     transform = Affine(CELL, 0, u0, 0, -CELL, v1)

@@ -118,7 +118,7 @@ def check_buildings(cfg: Config, area: str = "validation", sources: tuple[str, .
                   "| our objects | count | area | reference found | our objects confirmed | reference area covered | our area on a footprint |", "|---|---|---|---|---|---|---|"]
         variants = [("all candidates", np.ones(len(polygons), dtype=bool))]
         if not accepted.all():
-            variants.append(("accepted as roof-like", accepted))
+            variants.append(("accepted", accepted))
         for title, mask in variants:
             chosen = [p for p, keep in zip(polygons, mask, strict=True) if keep]
             union = shapely.union_all(chosen) if chosen else Polygon()
@@ -130,7 +130,7 @@ def check_buildings(cfg: Config, area: str = "validation", sources: tuple[str, .
         if not accepted.all():
             rejected = [p for p, keep in zip(polygons, accepted, strict=True) if not keep]
             real = sum(1 for p in rejected if shapely.intersection(p, ref_union).area >= MATCH * p.area)
-            lines += ["", f"The roof-likeness test rejected {len(rejected)} objects: {real} lie on a reference footprint (real buildings lost), {len(rejected) - real} do not."]
+            lines += ["", f"The see-through and roof tests rejected {len(rejected)} objects: {real} lie on a reference footprint (real buildings lost), {len(rejected) - real} do not."]
         lines.append("")
     lines += [f"\"Found\" and \"confirmed\" mean at least {MATCH:.0%} of the footprint is covered."]
     text = "\n".join(lines) + "\n"

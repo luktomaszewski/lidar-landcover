@@ -14,10 +14,10 @@ import numpy as np
 
 from .config import Config
 from .landcover import LEGEND
-from .objects import CELL, Grids, build_objects
+from .objects import CELL, CROWN_LEVELS, CROWN_SECTORS, Grids, build_objects
 
 TERRAIN_STEP = 4            # terrain surface uses every n-th cell of the 1 m grid
-TREE_COLOUR, CROWN_SEGMENTS = (46, 125, 50), 8
+TREE_COLOUR = (46, 125, 50)
 ROOF_COLOUR, WALL_COLOUR, TRUNK_COLOUR = (200, 60, 50), (225, 205, 190), (95, 70, 50)
 
 
@@ -99,47 +99,35 @@ def building_mesh(buildings: list[dict], centre: tuple[float, float, float]) -> 
 
 
 def tree_mesh(trees: list[dict], centre: tuple[float, float, float], limit: int, seed: int) -> Mesh:
-    """A trunk and a rounded crown per tree.
-
-    The crown is an ellipsoid-like body between the crown base (the lowest level where the scan found
-    branches) and the tree top, as wide as the measured crown radius. Greens vary a little from tree
-    to tree so that a forest does not read as one mass.
+    """A trunk and a crown per tree. The crown follows the radii measured in objects.py: six rings
+    between the crown base and the top, eight directions each. Greens vary a little from tree to
+    tree so that a forest does not read as one mass.
     """
     mesh = Mesh()
     rng = np.random.default_rng(seed)
     if len(trees) > limit:
         trees = [trees[i] for i in rng.choice(len(trees), limit, replace=False)]
-    n = CROWN_SEGMENTS
-    angle = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    n, rings = CROWN_SECTORS, len(CROWN_LEVELS)
+    angle = (np.arange(n) + 0.5) * 2 * np.pi / n                           # middle of each measured sector
     unit = np.column_stack([np.cos(angle), np.sin(angle)])
     i = np.arange(n)
     j = (i + 1) % n
     side = np.column_stack([i, j, i + n, j, j + n, i + n]).ravel()
-    # crown profile: fraction of the crown depth -> fraction of the radius (bottom closed, widest below the middle)
-    levels = np.array([0.0, 0.12, 0.38, 0.65, 0.86])
-    round_widths = np.array([0.30, 0.78, 1.00, 0.80, 0.45])             # broad crown
-    slim_widths = np.array([0.55, 1.00, 0.78, 0.50, 0.22])              # slender crown, widest low: conifers, poplars
-    rings = len(levels)
     crown = np.concatenate([side + k * n for k in range(rings - 1)]
                            + [np.column_stack([i + (rings - 1) * n, j + (rings - 1) * n, np.full(n, rings * n)]).ravel(),      # cap
                               np.column_stack([j, i, np.full(n, rings * n + 1)]).ravel()])                                   # underside
-
-    def ring(x: float, y: float, radius: float, z: float) -> np.ndarray:
-        return np.column_stack([x + radius * unit[:, 0], y + radius * unit[:, 1], np.full(n, z)])
-
     for t in trees:
         x, y, ground = t["x"] - centre[0], t["y"] - centre[1], t["ground"] - centre[2]
-        h = t["height"]
-        base = float(np.clip(t["crown_base"] if t["crown_base"] > 0 else 0.35 * h, 0.2 * h, 0.6 * h))
-        r = float(np.clip(t["crown_radius"], 1.2, 0.6 * h))                # a crown wider than the tree is tall is two trees
+        h, base = t["height"], t["crown_base"]
         depth = h - base
-        widths = slim_widths if r / h < 0.2 else round_widths
-        body = [ring(x, y, r * w, ground + base + depth * lv) for lv, w in zip(levels, widths, strict=True)]
+        body = [np.column_stack([x + r * unit[:, 0], y + r * unit[:, 1], np.full(n, ground + base + depth * lv)])
+                for lv, r in zip(CROWN_LEVELS, t["profile"], strict=True)]
         tint = 0.8 + 0.35 * rng.random()
         colour = tuple(int(np.clip(c * tint, 0, 255)) for c in TREE_COLOUR)
         mesh.add(np.vstack([*body, [x, y, ground + h], [x, y, ground + base]]), colour, crown, t["rgb"])
         girth = min(0.12 + 0.012 * h, 0.4)
-        mesh.add(np.vstack([ring(x, y, girth, ground), ring(x, y, girth, ground + base + 0.1 * depth)]), TRUNK_COLOUR, side, TRUNK_COLOUR)
+        trunk = [np.column_stack([x + girth * unit[:, 0], y + girth * unit[:, 1], np.full(n, z)]) for z in (ground, ground + base + 0.1 * depth)]
+        mesh.add(np.vstack(trunk), TRUNK_COLOUR, side, TRUNK_COLOUR)
     return mesh
 
 

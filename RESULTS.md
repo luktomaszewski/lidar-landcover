@@ -163,18 +163,20 @@ Colour of the right date still adds nothing on its own. The gain comes from Sent
 
 ### Objects (March 2025, validation area)
 
-From the cloud classified with lidar + orthophoto + Sentinel-2 features: 287 building candidates, of which **274 buildings** pass the roof-likeness test (median height 4.8 m, 6.4 ha), with **1401 roof faces** fitted as planes (881 pitched more than 10 degrees), and **5442 trees** of 4 m or more.
+From the cloud classified with lidar + orthophoto + Sentinel-2 features: 287 building candidates, of which **259 buildings** pass the see-through and roof tests (median height 5.0 m, 6.4 ha), with **1384 roof faces** (873 pitched more than 10 degrees), and **4821 trees** of 4 m or more.
 
 Buildings against reference maps (comparison only; "found" and "confirmed" = at least half the footprint covered):
 
 | reference | footprints | found by us | our objects confirmed | reference area covered | our area on a footprint |
 |---|---|---|---|---|---|
-| BDOT10k | 312 (3.85 ha) | 298 (96%) | 165 of 274 (60%) | 94% | 57% |
-| OpenStreetMap | 480 (4.19 ha) | 425 (89%) | 204 of 274 (74%) | 91% | 60% |
+| BDOT10k | 312 (3.85 ha) | 300 (96%) | 167 of 259 (64%) | 96% | 58% |
+| OpenStreetMap | 480 (4.19 ha) | 427 (89%) | 206 of 259 (80%) | 94% | 61% |
 
 - With the lidar-only model the same comparison gave 305 objects on 8.28 ha, 45-48% of it on a footprint: the better classifier removed a fifth of the drawn area without losing buildings.
 - We still draw about 1.6 times the mapped building area. Part of that is definition (roof edge with eaves on a 1 m grid versus wall outline), part is real excess; the split was not measured.
-- The roof-likeness test rejected 13 candidates: 11 not on any footprint, 2 real. One of the two is a palace ruin without a roof.
+- The roof test alone (60% of the top on planes) rejected 13 candidates, 2 of them real; one is a palace ruin without a roof. Adding the see-through test (share of returns from the ground under the object: real buildings 1-10%, tree clumps typically above 13%) and modelling solid objects without planes as flat levels gives 28 rejected, none on a mapped footprint, and the ruin back as a 10-level block. Both thresholds were chosen on this area with the maps in view; they have not been checked on another area.
+- 14% of points classified as building lie outside every candidate. They are low (top under 2.5 m; 1-34% on a mapped footprint depending on height): parked vehicles and yard clutter. The object step moves them to "other".
+- Trees against OpenStreetMap power lines (8 lines, 32 poles; the map is incomplete): 97 tree objects stood within 2 m of a line. Dropping objects with no returns below 70% of their height removes 88 objects, 33 of them on a mapped line and 55 elsewhere (1% of the trees away from mapped lines; not inspected). 64 remain on lines: wires above vegetation, or real trees.
 
 ### Land-cover map against BDOT10k (March 2025, validation area)
 
