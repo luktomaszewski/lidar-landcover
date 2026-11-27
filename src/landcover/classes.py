@@ -38,6 +38,14 @@ SCHEMES: dict[str, Scheme] = {
         ("ground_low_cover", "vegetation", "building", "water"),
         {2: 0, 3: 0, 4: 1, 5: 1, 6: 2, 9: 3},
     ),
+    # As "base", plus what the vendor left unclassified (code 1): wires, poles, vehicles, fences.
+    # An experiment, not the default: the class is learned poorly (F1 0.36 on the validation area)
+    # and costs buildings 5 points of F1; see RESULTS.md. Its points are not shown in the map.
+    "base+other": Scheme(
+        "base+other",
+        ("ground_low_cover", "vegetation", "building", "water", "other"),
+        {2: 0, 3: 0, 4: 1, 5: 1, 6: 2, 9: 3, 1: 4},
+    ),
     "vendor": Scheme(
         "vendor",
         ("ground", "low_veg", "medium_veg", "high_veg", "building", "water"),
@@ -53,7 +61,7 @@ def to_las_codes(pred: np.ndarray, hag: np.ndarray, is_ground: np.ndarray, schem
     (vendor thresholds: 0.40 m and 2.00 m); the ground class gets 2 (terrain point) or 3.
     """
     out = np.ones(pred.shape, dtype=np.uint8)  # 1 = unclassified
-    if scheme.name == "base":
+    if scheme.name.startswith("base"):                # "other" keeps code 1
         low = pred == 0
         out[low & is_ground] = 2
         out[low & ~is_ground] = 3

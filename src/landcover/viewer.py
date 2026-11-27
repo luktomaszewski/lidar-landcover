@@ -19,7 +19,7 @@ from .objects import CELL, CROWN_LEVELS, CROWN_SECTORS, Grids, build_objects
 
 TERRAIN_STEP = 4            # terrain surface uses every n-th cell of the 1 m grid
 TREE_COLOUR = (46, 125, 50)
-ROOF_COLOUR, WALL_COLOUR, TRUNK_COLOUR = (200, 60, 50), (225, 205, 190), (95, 70, 50)
+ROOF_COLOUR, WALL_COLOUR, TRUNK_COLOUR, MAST_COLOUR = (200, 60, 50), (225, 205, 190), (95, 70, 50), (120, 125, 135)
 
 
 def pack(array: np.ndarray) -> str:
@@ -134,7 +134,7 @@ def tree_mesh(trees: list[dict], centre: tuple[float, float, float], limit: int,
 
 def build_viewer(cfg: Config, area: str = "validation", max_points: int = 300_000, max_trees: int = 15_000) -> None:
     rng = np.random.default_rng(cfg.seed)
-    points, grids, buildings, trees, _ = build_objects(cfg, area)
+    points, grids, buildings, trees, masts, _ = build_objects(cfg, area)
     # water, sealed surfaces and railway come from the raster map (rules on a grid, see overlay.py)
     with rasterio.open(cfg.out_dir / f"{area}_landcover_1m.tif") as src:
         raster, to_map = src.read(1), src.transform
@@ -157,12 +157,20 @@ def build_viewer(cfg: Config, area: str = "validation", max_points: int = 300_00
     pos = np.column_stack([points.x[chosen] - centre[0], points.y[chosen] - centre[1], points.z[chosen] - centre[2]]).astype(np.float32)
     meshes = {"terrain": terrain_mesh(grids, centre), "buildings": building_mesh(buildings, centre),
               "trees": tree_mesh(trees, centre, max_trees, cfg.seed)}
+    for m in masts:                                                       # a tapering four-sided column, in the buildings layer
+        x, y, ground = m["x"] - centre[0], m["y"] - centre[1], m["ground"] - centre[2]
+        corners = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]], dtype=float)
+        low, high = max(m["width"], 2.0) / 2, 0.4
+        column = np.vstack([np.column_stack([x + corners[:, 0] * w, y + corners[:, 1] * w, np.full(4, z)]) for w, z in ((high, ground + m["height"]), (low, ground))])
+        i = np.arange(4)
+        j = (i + 1) % 4
+        meshes["buildings"].add(column, MAST_COLOUR, np.column_stack([i, j, i + 4, j, j + 4, i + 4]).ravel(), MAST_COLOUR)
     meta = {
         "title": f"{area} area, {cfg.series} {cfg.year}",
         "count": len(pos),
         "radius": float(np.hypot(pos[:, 0], pos[:, 1]).max()),
         "legend": [{"code": code, "name": name, "colour": list(colour), "share": shares[code]} for code, (name, colour) in LEGEND.items()],
-        "layers": [{"key": "terrain", "name": "terrain surface"}, {"key": "buildings", "name": f"building blocks ({len(buildings)})"},
+        "layers": [{"key": "terrain", "name": "terrain surface"}, {"key": "buildings", "name": f"buildings ({len(buildings)}) and masts ({len(masts)})"},
                    {"key": "trees", "name": f"trees ({min(len(trees), max_trees)} of {len(trees)})"}],
         "cell": CELL * TERRAIN_STEP,
     }

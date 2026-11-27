@@ -178,6 +178,15 @@ Buildings against reference maps (comparison only; "found" and "confirmed" = at 
 - 14% of points classified as building lie outside every candidate. They are low (top under 2.5 m; 1-34% on a mapped footprint depending on height): parked vehicles and yard clutter. The object step moves them to "other".
 - Trees against OpenStreetMap power lines (8 lines, 32 poles; the map is incomplete): 97 tree objects stood within 2 m of a line. Dropping objects with no returns below 70% of their height removes 88 objects, 33 of them on a mapped line and 55 elsewhere (1% of the trees away from mapped lines; not inspected). 64 remain on lines: wires above vegetation, or real trees.
 
+### Power lines, poles and masts (March 2025, validation area)
+
+The vendor classification has no class for them. Of the returns above 3 m on poles mapped in OpenStreetMap the vendor leaves 66% unclassified (code 1) and calls the rest high vegetation; on lines 32%; a 33 m lattice mast is 60% "high vegetation".
+
+- **A model with an extra class trained on the vendor's code 1 (`--scheme base+other`) was tried and not adopted.** The class reaches F1 0.36 on the validation area (0.87 on the training area), finds 74% of the unclassified returns on mapped lines but 14% of those on mapped poles and none on the mast, and building F1 falls from 0.92 to 0.87.
+- **Wires**: tree objects with no returns below 70% of their height are dropped (see Objects above); wires above vegetation stay.
+- **Masts**: a tree object at least 15 m tall whose crown radius is under 6% of its height is a mast. One object qualifies, the real mast (ratio 0.04; trees 0.15-0.46). One example is no test of the rule.
+- **Poles are not found.** A pole with its wires is not slender (ratio 0.11-0.40, inside the range of trees), and is one cell wide, so it is no longer a tree either: it is simply absent from the objects.
+
 ### Land-cover map against BDOT10k (March 2025, validation area)
 
 Each row: where BDOT10k has the class, what our map shows (share of the row's area). Comparison only.
@@ -202,6 +211,7 @@ Three rules on a 0.5 m grid were added after the first comparison (`overlay.py`)
 - **Sealed = dark in lidar intensity (under half the area's median ground intensity) and not green in the colour-infrared photo.** Finds the collector road (asphalt, 7 m). It does not find village streets: their surface returns 55-75% of the median, the same as dark soil. Thresholds up to 0.9 with a shape filter (strips under 8-12 m wide, over 30-60 m long) reached 12-48% of local streets while 16-31% of the detected area fell on arable fields, so they were not adopted.
 - **Railway ballast = the darkest sealed cells** (under 38% of the median). 98% of sealed cells on the mapped track and 0% on mapped roads fall on the right side - on one railway line; nothing says the threshold holds elsewhere.
 - Building cells in groups under 25 m2 or under 2.5 m high (vehicles) become "other"; on the collector road that took "building" from 16% to 6%.
+- A patch of "ballast" must be at least 100 m long; shorter very dark patches (puddles, wet soil, heaps) were drawn as railway before that and are now plain "sealed", which is not always true either.
 - Surface roughness (height spread of ground returns in a 0.5 m cell) is the same on asphalt and on fields (5 mm median) and separates nothing.
 
 - Buildings and forest agree well with an independent source.

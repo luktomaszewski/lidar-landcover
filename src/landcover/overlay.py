@@ -29,12 +29,22 @@ SEALED_NDVI = -0.2                  # colour-infrared photo: not green
 MIN_SEALED_AREA = 50.0              # m2
 MIN_VOID_AREA = 2.0                 # m2
 RAIL_WINDOW = 21                    # cells (10 m): ballast is decided by the majority around
+MIN_RAIL_LENGTH = 100.0             # m: a shorter patch of "ballast" is just a very dark spot
 
 
 def _largest(mask: np.ndarray, min_area: float) -> np.ndarray:
     labels, _ = ndimage.label(mask)
     sizes = np.bincount(labels.ravel())
     return np.isin(labels, np.flatnonzero(sizes >= min_area / CELL**2)[1:])
+
+
+def _long(mask: np.ndarray, min_length: float) -> np.ndarray:
+    """Connected groups whose extent (diagonal of the bounding box) is at least `min_length` metres."""
+    labels, count = ndimage.label(mask, structure=np.ones((3, 3), bool))
+    keep = np.zeros(count + 1, dtype=bool)
+    for i, box in enumerate(ndimage.find_objects(labels), 1):
+        keep[i] = np.hypot(box[0].stop - box[0].start, box[1].stop - box[1].start) * CELL >= min_length
+    return keep[labels]
 
 
 def overlay_codes(cfg: Config, area: str) -> tuple[np.ndarray, float, float]:
@@ -66,7 +76,8 @@ def overlay_codes(cfg: Config, area: str) -> tuple[np.ndarray, float, float]:
     dark = _largest(ndimage.binary_opening(ndimage.binary_closing(dark, structure=square), structure=square), MIN_SEALED_AREA)
     darkest = ndimage.uniform_filter((dark & (relative < RAIL_INTENSITY)).astype(np.float32), RAIL_WINDOW)
     codes[dark] = SEALED
-    codes[dark & (darkest > 0.5 * ndimage.uniform_filter(dark.astype(np.float32), RAIL_WINDOW))] = RAIL
+    rail = dark & (darkest > 0.5 * ndimage.uniform_filter(dark.astype(np.float32), RAIL_WINDOW))
+    codes[_long(rail, MIN_RAIL_LENGTH)] = RAIL            # a track is long; other very dark patches stay "sealed"
 
     # water: no returns at all, inside the surveyed area (its outline, with holes filled)
     has = returns > 0

@@ -41,6 +41,8 @@ MIN_TREE_HEIGHT = 4.0        # m: lower woody vegetation stays in the map as shr
 TREE_WINDOW = 7              # cells: a tree top is the highest canopy cell within this window
 MAX_CROWN_RADIUS = 8.0       # m
 MIN_BELOW = 0.10             # share of a tree's returns from below 70% of its height; less is a wire or a pole top
+MAST_SLENDER = 0.06          # crown radius over height: below this, and at least MAST_HEIGHT tall, it is a mast, not a tree
+MAST_HEIGHT = 15.0           # m
 
 
 @dataclass
@@ -198,8 +200,10 @@ def _group_percentile(key: np.ndarray, value: np.ndarray, groups: int, q: float,
     return out
 
 
-def find_trees(p: AreaPoints, g: Grids) -> list[dict]:
-    """Single trees: tops from the canopy height model, crowns by watershed, crown shape from the returns.
+def find_trees(p: AreaPoints, g: Grids) -> tuple[list[dict], list[dict]]:
+    """Single trees and masts: tops from the canopy height model, crowns by climbing to the top,
+    crown shape from the returns. A tall object far too slender for a tree (a lattice tower) is
+    returned as a mast.
 
     Each tree gets the radius of its crown measured at six heights in eight directions, so a crown
     comes out lopsided, narrow or wide as scanned. In closed forest neighbouring crowns share
@@ -212,7 +216,7 @@ def find_trees(p: AreaPoints, g: Grids) -> list[dict]:
     tops = (smooth == ndimage.maximum_filter(smooth, size=TREE_WINDOW)) & (canopy >= MIN_TREE_HEIGHT)
     rows, cols = np.nonzero(tops)
     if not len(rows):
-        return []
+        return [], []
     # a big crown has several bumps: drop a top if a taller one stands closer than a crown of its size allows
     height = canopy[rows, cols]
     order = np.argsort(-height)
@@ -280,10 +284,14 @@ def find_trees(p: AreaPoints, g: Grids) -> list[dict]:
     profile[:, -1] = np.minimum(profile[:, -1], 0.6 * widest)
     profile = np.clip(profile, 0.3, np.minimum(MAX_CROWN_RADIUS, 0.7 * height)[:, None, None])
 
-    return [{"x": round(float(top_x[i]), 2), "y": round(float(top_y[i]), 2), "ground": round(float(g.terrain[rows[i], cols[i]]), 2),
-             "height": round(float(height[i]), 2), "crown_radius": round(float(radius[i]), 2), "crown_base": round(float(base[i]), 2),
-             "crown_area": float(area[i]), "returns": int(returns[i]), "below": round(float(below[i]), 3), "profile": profile[i],
-             "rgb": [int(v) for v in g.canopy_rgb[rows[i], cols[i]]]} for i in range(n) if below[i] >= MIN_BELOW]
+    slender = profile[:, 1:5].mean(axis=(1, 2)) / height
+    is_mast = (slender < MAST_SLENDER) & (height >= MAST_HEIGHT)
+    found = [{"x": round(float(top_x[i]), 2), "y": round(float(top_y[i]), 2), "ground": round(float(g.terrain[rows[i], cols[i]]), 2),
+              "height": round(float(height[i]), 2), "crown_radius": round(float(radius[i]), 2), "crown_base": round(float(base[i]), 2),
+              "crown_area": float(area[i]), "returns": int(returns[i]), "profile": profile[i], "width": round(float(2 * profile[i, 1:5].mean()), 2),
+              "rgb": [int(v) for v in g.canopy_rgb[rows[i], cols[i]]]} for i in range(n) if below[i] >= MIN_BELOW or is_mast[i]]
+    kinds = is_mast[(below >= MIN_BELOW) | is_mast]
+    return [t for t, mast in zip(found, kinds, strict=True) if not mast], [t for t, mast in zip(found, kinds, strict=True) if mast]
 
 
 def see_through(g: Grids, cells: np.ndarray) -> float:
@@ -321,7 +329,7 @@ def _geojson(path: Path, name: str, feats: list[dict]) -> None:
                                 "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::2180"}}, "features": feats}))
 
 
-def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Grids, list[dict], list[dict], np.ndarray]:
+def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Grids, list[dict], list[dict], list[dict], np.ndarray]:
     points = load_area(cfg, area)
     grids = make_grids(points)
     buildings, labels = find_buildings(grids)
@@ -349,7 +357,9 @@ def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Gr
     cols = np.clip(((points.x - grids.x0) / CELL).astype(np.int64), 0, grids.shape[1] - 1)
     stray = (points.cover == 2) & ~kept[rows, cols]
     points.cover[stray] = 8
-    trees = find_trees(points, grids)
+    trees, masts = find_trees(points, grids)
+    for m in masts:                                                       # its returns are not vegetation
+        points.cover[(points.cover == 3) & (np.hypot(points.x - m["x"], points.y - m["y"]) < 4.0)] = 8
     _geojson(cfg.out_dir / f"{area}_buildings.geojson", "buildings", [
         {"type": "Feature", "geometry": shapely.geometry.mapping(b["polygon"]),
          "properties": {"height": b["height"], "ground": b["ground"], "area": b["area"], "roof_like": roof_like, "kind": b["kind"],
@@ -363,6 +373,9 @@ def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Gr
         {"type": "Feature", "geometry": {"type": "Point", "coordinates": [t["x"], t["y"]]},
          "properties": {"height": t["height"], "ground": t["ground"], "crown_radius": t["crown_radius"], "crown_base": t["crown_base"],
                         "crown_area": t["crown_area"], "returns": t["returns"]}} for t in trees])
+    _geojson(cfg.out_dir / f"{area}_masts.geojson", "masts", [
+        {"type": "Feature", "geometry": {"type": "Point", "coordinates": [m["x"], m["y"]]},
+         "properties": {"height": m["height"], "ground": m["ground"], "width": m["width"]}} for m in masts])
     heights = np.array([b["height"] for b in buildings]) if buildings else np.zeros(1)
     faces = [f for b in buildings for f in b["faces"]]
     pitched = sum(1 for f in faces if f["slope"] > 10)
@@ -370,5 +383,5 @@ def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Gr
           f"{int(stray.sum()):,} stray building points moved to 'other'", flush=True)
     print(f"{area}: {len(buildings)} buildings (median height {np.median(heights):.1f} m, footprint {sum(b['area'] for b in buildings) / 1e4:.2f} ha, "
           f"{len(faces)} roof faces, {pitched} of them pitched), "
-          f"{len(trees)} trees -> {cfg.out_dir}", flush=True)
-    return points, grids, buildings, trees, labels
+          f"{len(trees)} trees, {len(masts)} masts -> {cfg.out_dir}", flush=True)
+    return points, grids, buildings, trees, masts, labels
