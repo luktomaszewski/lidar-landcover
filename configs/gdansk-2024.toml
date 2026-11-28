@@ -46,7 +46,7 @@ bdot_teryt = "2261"         # Gdansk
 
 [ground]
 cell = 1.0
-max_window = 18.0
+max_window = 60.0           # m; the default 18 m took the roofs of wide buildings (halls, churches) for ground here
 slope = 0.15
 threshold = 0.25
 slope_scalar = 1.25
