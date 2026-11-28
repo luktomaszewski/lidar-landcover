@@ -280,3 +280,23 @@ Every patch of water in the map gets a kind from its size and shape (`water.py`)
 - The misses are misses of water, not of kind. The flowing water not found lies under tree crowns. The two mapped ponds near Wroclaw (0.06 and 0.68 ha) are covered with ground returns and are green all year in Sentinel-2: overgrown or dry, shown as trees and grass. Whether the map or the scan is out of date was not checked on the ground.
 - Of our own "ponds" near Wroclaw (0.13 ha in small patches) only 19% lie at mapped water: puddles, unmapped pools or errors.
 - **Watercourses from the shape of the terrain were tried and not adopted.** Depressions at least 0.3-0.8 m deep in an 11-31 m window, kept where long and narrow: at best 32-55% of mapped streams and ditches found while only 20-36% of the detected strips lay within 5 m of mapped water. Roadside ditches and hollows that no map shows cannot be told from errors without another reference.
+
+## Forms of buildings and storeys (both areas)
+
+Every modelled building gets a number of storeys (roof height minus 1 m, over 3 m), a roof form (flat, pitched, mixed) and a form from storeys and footprint (`forms.py`): tower block (9 storeys or more), block (4-8), large building or house (2-3 storeys, footprint over or under 400 m2), hall or low small building (1 storey, same split), irregular structure (no roof planes). Forms describe shape, not use. Compared with BDOT10k for mapped buildings that pair one-to-one with an object of ours (`check-forms`):
+
+| | near Wroclaw | Gdansk |
+|---|---|---|
+| mapped buildings that pair one-to-one | 99 of 315 | 319 of 1303 |
+| storeys equal to the mapped number | 79% of 96 | 74% of 308 |
+| storeys within one | 100% | 88% |
+| multi-family -> block or tower block | 0 of 5 | 94% of 163 |
+| single-family -> house | 74% of 66 | 95% of 39 |
+| outbuilding -> low small building | 82% of 17 | 90% of 20 |
+| shops, department stores, warehouses -> hall | - | 29-57% of 31 |
+
+- The storey estimate and the 400 m2 limit were fitted to these same pairs; the agreement is not an independent check.
+- Near Wroclaw a quarter of single-family houses are single-storey and fall into "low small building"; the five multi-family buildings there have 2-3 storeys and are, by shape, houses. Use and shape are different things.
+- Shops and warehouses are spread over hall, low small building and large building: one storey of 4-5 m is not always under the 5.5 m limit, and many are small.
+- 10 multi-family blocks in Gdansk came out as "irregular structure": their roofs did not pass the plane test and were modelled as flat levels.
+- **Only a quarter to a third of mapped buildings pair one-to-one.** The rest are found but merged with neighbours (terraces, blocks built wall to wall, a house with its outbuildings) or split. This, not the form, is now the main defect of the building objects.

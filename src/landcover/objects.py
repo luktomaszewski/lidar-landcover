@@ -24,6 +24,7 @@ from .classes import SCHEMES
 from .config import Config
 from .evaluate import pred_dir
 from .features import ALL
+from .forms import building_form, roof_form, storeys
 from .ground import fill_nearest
 from .landcover import landcover_codes
 from .process import load_tile
@@ -376,6 +377,8 @@ def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Gr
     for b in irregular:
         if not b["faces"]:
             b["kind"] = "rejected"
+    for b in buildings:
+        b["storeys"], b["form"], b["roof_form"] = storeys(b["height"]), building_form(b["area"], b["height"], b["kind"]), roof_form(b["faces"])
     rejected = [b for b in buildings if b["kind"] == "rejected"]
     buildings = [b for b in buildings if b["kind"] != "rejected"]
     # Points classified as building that ended up in no building (vehicles, yard clutter, the rejected
@@ -391,6 +394,7 @@ def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Gr
     _geojson(cfg.out_dir / f"{area}_buildings.geojson", "buildings", [
         {"type": "Feature", "geometry": shapely.geometry.mapping(b["polygon"]),
          "properties": {"height": b["height"], "ground": b["ground"], "area": b["area"], "roof_like": roof_like, "kind": b["kind"],
+                        "form": b["form"], "storeys": b["storeys"], "roof_form": b["roof_form"],
                         "see_through": b["see_through"], **b["quality"]}}
         for roof_like, group in ((True, buildings), (False, rejected)) for b in group])
     _geojson(cfg.out_dir / f"{area}_roofs.geojson", "roofs", [

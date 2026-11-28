@@ -36,6 +36,8 @@ def main() -> None:
     p.add_argument("--area", default="validation")
     p = sub.add_parser("check-cover", help="compare the land-cover map with BDOT10k classes (reference only)")
     p.add_argument("--area", default="validation")
+    p = sub.add_parser("check-forms", help="compare building forms and storeys with BDOT10k (reference only)")
+    p.add_argument("--area", default="validation")
     p = sub.add_parser("check-water", help="compare kinds of water with BDOT10k (reference only)")
     p.add_argument("--area", default="validation")
     p = sub.add_parser("viewer", help="standalone 3D viewer of the classified cloud (one HTML file)")
@@ -86,6 +88,9 @@ def main() -> None:
     if args.step == "check-cover":
         from .reference import check_cover
         check_cover(cfg, args.area)
+    if args.step == "check-forms":
+        from .reference import check_forms
+        check_forms(cfg, args.area)
     if args.step == "check-water":
         from .reference import check_water
         check_water(cfg, args.area)

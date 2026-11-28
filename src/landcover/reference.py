@@ -24,6 +24,7 @@ from scipy import ndimage
 from shapely.geometry import Polygon, shape
 
 from .config import Config
+from .forms import FORMS, STOREY, STOREY_OFFSET
 from .landcover import LEGEND
 from .water import KINDS
 
@@ -225,5 +226,53 @@ def check_water(cfg: Config, area: str = "validation") -> str:
         lines.append(f"| {kind.name} | {ours.sum() / 1e4:.2f} ha | {100 * int((ours & near).sum()) / max(int(ours.sum()), 1):.0f}% |")
     text = "\n".join(lines) + "\n"
     (cfg.out_dir / f"{area}_water_vs_bdot.md").write_text(text)
+    print(text)
+    return text
+
+
+def check_forms(cfg: Config, area: str = "validation") -> str:
+    """Storeys and forms of our buildings against storeys and predominant use in BDOT10k.
+
+    Only pairs that are one building on both sides are compared: the footprint is at least half
+    covered by our object and makes up at least 60% of it. Where we merged neighbours or split a
+    building, height and footprint describe something else than the map does."""
+    ours = [f for f in json.loads((cfg.out_dir / f"{area}_buildings.geojson").read_text())["features"] if f["properties"].get("roof_like", True)]
+    polygons = [shape(f["geometry"]).buffer(0) for f in ours]
+    tree = shapely.STRtree(polygons)
+    geoms, attrs = bdot_layer(cfg, "BUBD_A", shapely.union_all(polygons).bounds)
+    pairs = []
+    candidates = 0
+    for g, use, floors in zip(geoms, attrs["PRZEWAZAJACAFUNKCJABUDYNKU"], attrs["LICZBAKONDYGNACJI"], strict=True):
+        g = g.buffer(0)
+        if g.area < MIN_AREA:
+            continue
+        candidates += 1
+        overlaps = [(float(polygons[i].intersection(g).area), int(i)) for i in tree.query(g)]
+        if not overlaps:
+            continue
+        common, best = max(overlaps)
+        if common >= MATCH * g.area and common >= 0.6 * polygons[best].area:
+            pairs.append((ours[best]["properties"], str(use), float(floors) if floors is not None and np.isfinite(float(floors)) else float("nan")))
+    lines = [f"# Building forms and storeys against BDOT10k, {area} area, {cfg.series} {cfg.year}", "",
+             "BDOT10k is a reference here: not an input and not ground truth.", "",
+             f"{len(pairs)} of {candidates} mapped buildings pair one-to-one with an object of ours; the rest were merged with neighbours, split or not found.", ""]
+    est = np.array([p["storeys"] for p, _, _ in pairs], dtype=float)
+    ref_floors = np.array([f for _, _, f in pairs])
+    known = np.isfinite(ref_floors) & (ref_floors > 0)
+    if known.any():
+        exact, close = 100 * np.mean(est[known] == ref_floors[known]), 100 * np.mean(np.abs(est[known] - ref_floors[known]) <= 1)
+        lines += [f"**Storeys** (roof height minus {STOREY_OFFSET:.0f} m, over {STOREY:.0f} m): equal to the mapped number for {exact:.0f}% of {int(known.sum())} buildings, within one for {close:.0f}%.", ""]
+    names = list(FORMS)
+    lines += ["**Forms.** Each row: buildings of this predominant use in BDOT10k, by the form we gave them.", "",
+              "| BDOT10k use | count | " + " | ".join(names) + " | expected form |", "|---|---|" + "---|" * (len(names) + 1)]
+    for use in sorted({u for _, u, _ in pairs}, key=lambda u: -sum(1 for _, v, _ in pairs if v == u)):
+        forms = [p["form"] for p, v, _ in pairs if v == use]
+        if len(forms) < 5:
+            continue
+        hits = [f for f, (_, uses) in FORMS.items() if use in uses]
+        share = f"{100 * sum(1 for f in forms if f in hits) / len(forms):.0f}% ({' or '.join(hits)})" if hits else "-"
+        lines.append(f"| {use} | {len(forms)} | " + " | ".join(str(forms.count(n)) for n in names) + f" | {share} |")
+    text = "\n".join(lines) + "\n"
+    (cfg.out_dir / f"{area}_forms_vs_bdot.md").write_text(text)
     print(text)
     return text
