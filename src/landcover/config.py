@@ -31,6 +31,7 @@ class Config:
     sentinel_year: int
     sentinel_max_cloud: float
     bdot_teryt: str
+    railway_ballast: bool
     ground: GroundParams
     k_neighbors: int
     buffer: float
@@ -92,6 +93,7 @@ def load_config(path: str | Path = "config.toml") -> Config:
         sentinel_year=int(s.get("year", 0)),
         sentinel_max_cloud=float(s.get("max_cloud", 60)),
         bdot_teryt=str(raw.get("reference", {}).get("bdot_teryt", "")),
+        railway_ballast=bool(raw.get("overlay", {}).get("railway_ballast", False)),
         ground=GroundParams(g["cell"], g["max_window"], g["slope"], g["threshold"], g["slope_scalar"]),
         k_neighbors=int(f["k_neighbors"]),
         buffer=float(f["buffer"]),

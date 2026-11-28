@@ -138,7 +138,7 @@ def build_viewer(cfg: Config, area: str = "validation", max_points: int = 300_00
     # water, sealed surfaces and railway come from the raster map (rules on a grid, see overlay.py)
     with rasterio.open(cfg.out_dir / f"{area}_landcover_1m.tif") as src:
         raster, to_map = src.read(1), src.transform
-    special = np.isin(raster, (1, 9, 10))
+    special = np.isin(raster, (1, 9, 10, 11))
     grid_rows, grid_cols = np.indices(grids.shape)
     gx, gy = grids.xy(grid_rows, grid_cols)
     rr = np.clip(((gy - to_map.f) / to_map.e).astype(np.int64), 0, raster.shape[0] - 1)
@@ -147,7 +147,7 @@ def build_viewer(cfg: Config, area: str = "validation", max_points: int = 300_00
     grids.covered |= raster[rr, cc] == 1                                      # draw the surface across open water too
     pr = np.clip(((points.y - to_map.f) / to_map.e).astype(np.int64), 0, raster.shape[0] - 1)
     pc = np.clip(((points.x - to_map.c) / to_map.a).astype(np.int64), 0, raster.shape[1] - 1)
-    on_special = np.isin(raster[pr, pc], (9, 10)) & np.isin(points.cover, (5, 6, 7, 8))
+    on_special = np.isin(raster[pr, pc], (1, 9, 10, 11)) & np.isin(points.cover, (5, 6, 7, 8))
     points.cover[on_special] = raster[pr, pc][on_special]
     c = points.cover
     shares = {code: float((c == code).mean()) for code in LEGEND}          # of all points, before thinning

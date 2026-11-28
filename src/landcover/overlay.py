@@ -23,14 +23,21 @@ from shapely.geometry import Polygon
 from .config import Config
 from .features import ALL
 from .process import load_tile
+from .sentinel import composite_path, sentinel_features
 
-DENSE = 20.0                        # returns per m2: at or above this the grid is 0.5 m, below it 1 m
-WATER, SEALED, RAIL = 1, 9, 10      # legend codes (landcover.py)
+MAX_EMPTY = 0.05                    # share of empty 0.5 m cells among their filled neighbourhood; above it the grid is 1 m
+WATER, SEALED, RAIL, SAND = 1, 9, 10, 11     # legend codes (landcover.py)
 GROUND_LEVEL = 0.3                  # m
 MIN_GROUND_RETURNS = 3              # per cell, to trust its mean intensity
-SEALED_INTENSITY = 0.50             # share of the area's median ground intensity
-RAIL_INTENSITY = 0.38
-SEALED_NDVI = -0.2                  # colour-infrared photo: not green
+GREEN_NDVI = 0.2                    # colour-infrared photo: ground that is green (the intensity reference)
+SEALED_INTENSITY = 0.42             # share of the median intensity of green ground
+RAIL_INTENSITY = 0.30
+SEALED_NDVI = 0.0                   # colour-infrared photo: not green. Photo series differ in scale, so no finer threshold holds
+S2_WATER = 0.2                      # yearly median MNDWI of Sentinel-2 above this: water
+SAND_INTENSITY = 0.75               # share of the median intensity of green ground: sand is about as bright as grass
+SAND_S2_NDVI = 0.3                  # yearly high NDVI of Sentinel-2 below this: nothing ever grows there
+MIN_SAND_AREA = 100.0               # m2
+WET_SAND_REACH = 15.0               # m: dark ground this close to both water and sand is wet sand, not asphalt
 MIN_SEALED_AREA = 50.0              # m2
 MIN_VOID_AREA = 2.0                 # m2
 RAIL_WINDOW = 10.0                  # m: ballast is decided by the majority around
@@ -63,37 +70,56 @@ def _tile_outlines(cfg: Config, area: str) -> list[Polygon]:
         for row in csv.DictReader(fh):
             values = [float(v) for v in (row.get("outline") or "").split()]
             if row["godlo"] in wanted and len(values) >= 8:
-                outlines.append(Polygon(zip(values[1::2], values[0::2], strict=True)).buffer(-1.0))   # stay off the seams
+                outlines.append(Polygon(zip(values[1::2], values[0::2], strict=True)).buffer(0.5))    # close the seams between sheets
     return outlines
+
+
+def _halve(grid: np.ndarray) -> np.ndarray:
+    """Sum 2 x 2 blocks: a grid of counts or sums at twice the cell size."""
+    rows, cols = grid.shape[0] // 2 * 2, grid.shape[1] // 2 * 2
+    return grid[:rows, :cols].reshape(rows // 2, 2, cols // 2, 2).sum(axis=(1, 3))
 
 
 def overlay_codes(cfg: Config, area: str) -> tuple[np.ndarray, float, float, float]:
     """Grid of overlay codes (0 = nothing) with its west edge, north edge and cell size.
-    The cell is chosen from the point density, so that an empty cell means something."""
-    tiles = [load_tile(cfg, tile) for tile in cfg.tiles(area)]
-    density = float(np.median([len(t["x"]) / max(np.ptp(t["x"]) * np.ptp(t["y"]), 1.0) for t in tiles]))
-    cell = 0.5 if density >= DENSE else 1.0
-    x0 = float(np.floor(min(t["x"].min() for t in tiles)))
-    y1 = float(np.ceil(max(t["y"].max() for t in tiles)))
-    width = int((max(t["x"].max() for t in tiles) - x0) / cell) + 1
-    height = int((y1 - min(t["y"].min() for t in tiles)) / cell) + 1
+
+    The grid is 0.5 m where the scan fills such cells and 1 m where it does not (scan lines further
+    apart than half a metre leave empty cells whatever the average density), so that an empty cell
+    means something."""
+    cell = 0.5
+    extents = []
+    for tile in cfg.tiles(area):
+        t = load_tile(cfg, tile)
+        extents.append((t["x"].min(), t["x"].max(), t["y"].min(), t["y"].max()))
+    x0, y1 = float(np.floor(min(e[0] for e in extents))), float(np.ceil(max(e[3] for e in extents)))
+    width = (int((max(e[1] for e in extents) - x0) / cell) // 2 + 1) * 2
+    height = (int((y1 - min(e[2] for e in extents)) / cell) // 2 + 1) * 2
     size = width * height
-    returns, ground, intensity, ndvi = (np.zeros(size) for _ in range(4))
-    for t in tiles:
+    sums = [np.zeros(size) for _ in range(4)]            # returns, ground returns, their intensity, their NDVI
+    for tile in cfg.tiles(area):
+        t = load_tile(cfg, tile)
         flat = ((y1 - t["y"]) / cell).astype(np.int64) * width + ((t["x"] - x0) / cell).astype(np.int64)
-        returns += np.bincount(flat, minlength=size)
+        sums[0] += np.bincount(flat, minlength=size)
         low = (t["hag"] < GROUND_LEVEL) & ~t["noise"]
-        ground += np.bincount(flat[low], minlength=size)
-        intensity += np.bincount(flat[low], weights=t["X"][low, ALL.index("intensity")].astype(np.float64), minlength=size)
-        ndvi += np.bincount(flat[low], weights=np.nan_to_num(t["X"][low, ALL.index("ndvi")].astype(np.float64)), minlength=size)
-    shape = (height, width)
-    returns, ground = returns.reshape(shape), ground.reshape(shape)
-    intensity, ndvi = (v.reshape(shape) / np.maximum(ground, 1) for v in (intensity, ndvi))
+        sums[1] += np.bincount(flat[low], minlength=size)
+        sums[2] += np.bincount(flat[low], weights=t["X"][low, ALL.index("intensity")].astype(np.float64), minlength=size)
+        sums[3] += np.bincount(flat[low], weights=np.nan_to_num(t["X"][low, ALL.index("ndvi")].astype(np.float64)), minlength=size)
+    grids = [v.reshape(height, width) for v in sums]
+    has = grids[0] > 0
+    filled = ndimage.binary_closing(has, structure=np.ones((5, 5), bool))
+    if (filled & ~has).sum() > MAX_EMPTY * filled.sum():
+        cell, grids = 1.0, [_halve(v) for v in grids]
+    returns, ground, intensity, ndvi = grids
+    shape = (int(returns.shape[0]), int(returns.shape[1]))
+    intensity, ndvi = intensity / np.maximum(ground, 1), ndvi / np.maximum(ground, 1)
     codes = np.zeros(shape, dtype=np.uint8)
 
-    # sealed: dark and not green, as patches at least 1.5 m wide
+    # sealed: dark next to grass, and not green itself; as patches at least 1.5-2 m wide.
+    # Intensity is uncalibrated, so "dark" is measured against the green ground of the same flight.
     known = ground >= MIN_GROUND_RETURNS
-    relative = intensity / max(float(np.median(intensity[known])), 1.0)
+    green = known & (ndvi > GREEN_NDVI)
+    reference = float(np.median(intensity[green])) if green.sum() >= 1000 else float(np.median(intensity[known])) * 1.2
+    relative = intensity / max(reference, 1.0)
     square = np.ones((3, 3), bool) if cell < 1.0 else np.ones((2, 2), bool)
     window = int(RAIL_WINDOW / cell) | 1
     dark = known & (relative < SEALED_INTENSITY) & (ndvi < SEALED_NDVI)
@@ -101,23 +127,39 @@ def overlay_codes(cfg: Config, area: str) -> tuple[np.ndarray, float, float, flo
     darkest = ndimage.uniform_filter((dark & (relative < RAIL_INTENSITY)).astype(np.float32), window)
     codes[dark] = SEALED
     rail = dark & (darkest > 0.5 * ndimage.uniform_filter(dark.astype(np.float32), window))
-    codes[_long(rail, MIN_RAIL_LENGTH, cell)] = RAIL            # a track is long; other very dark patches stay "sealed"
+    if cfg.railway_ballast:                               # off by default: it holds only where ballast is darker than asphalt
+        codes[_long(rail, MIN_RAIL_LENGTH, cell)] = RAIL        # a track is long; other very dark patches stay "sealed"
 
-    # water: no returns at all, inside the surveyed area (its outline, with holes filled)
+    # water 1: no returns at all inside the surveyed area - the sheets themselves where the index
+    # has their outlines (so that open sea counts), otherwise the outline of the points with holes filled
     has = returns > 0
     outlines = _tile_outlines(cfg, area)
-    if outlines:                                          # the sheets themselves: also right where nothing returned (open sea)
-        footprint = features.rasterize(outlines, out_shape=shape, transform=from_origin(x0, y1, cell, cell), fill=0, default_value=1, dtype="uint8")
-        void = _largest(ndimage.binary_opening(~has & footprint.astype(bool), structure=np.ones((2, 2), bool)), MIN_VOID_AREA, cell)
-        codes[void] = WATER
-        return codes, x0, y1, cell
-    step = int(2 / cell)
-    coarse = np.pad(has[::step, ::step], 40)
-    inside = ndimage.binary_fill_holes(ndimage.binary_closing(coarse, structure=np.ones((31, 31), bool)))[40:-40, 40:-40]
-    inside = np.kron(inside, np.ones((step, step), bool))[:height, :width]
-    inside = np.pad(inside, ((0, height - inside.shape[0]), (0, width - inside.shape[1])))
-    void = _largest(ndimage.binary_opening(~has & inside, structure=np.ones((2, 2), bool)), MIN_VOID_AREA, cell)
-    codes[void] = WATER
+    if outlines:
+        inside = features.rasterize(outlines, out_shape=shape, transform=from_origin(x0, y1, cell, cell), fill=0, default_value=1, dtype="uint8").astype(bool)
+    else:
+        step = int(2 / cell)
+        coarse = np.pad(has[::step, ::step], 40)
+        inside = ndimage.binary_fill_holes(ndimage.binary_closing(coarse, structure=np.ones((31, 31), bool)))[40:-40, 40:-40]
+        inside = np.kron(inside, np.ones((step, step), bool))[: shape[0], : shape[1]]
+        inside = np.pad(inside, ((0, shape[0] - inside.shape[0]), (0, shape[1] - inside.shape[1])))
+    codes[_largest(ndimage.binary_opening(~has & inside, structure=np.ones((2, 2), bool)), MIN_VOID_AREA, cell)] = WATER
+
+    # Sentinel-2 composite on the same grid (10 m pixels): water through the year, and never-vegetated ground
+    composite = composite_path(cfg)
+    if composite is not None and composite.exists():
+        rows, cols = np.indices(shape)
+        s2 = sentinel_features((x0 + (cols.ravel() + 0.5) * cell), (y1 - (rows.ravel() + 0.5) * cell), composite)
+        with np.errstate(invalid="ignore"):
+            s2_water = (s2["s2_mndwi_median"].reshape(shape) > S2_WATER) & inside
+            barren = s2["s2_ndvi_p90"].reshape(shape) < SAND_S2_NDVI
+        # sand: never vegetated, not green in the photo, and bright - unlike asphalt
+        sand = known & barren & (ndvi < SEALED_NDVI) & (relative >= SAND_INTENSITY)
+        sand = _largest(ndimage.binary_opening(ndimage.binary_closing(sand, structure=square), structure=square), MIN_SAND_AREA, cell)
+        reach = int(WET_SAND_REACH / cell)
+        wet = (codes == SEALED) & barren & ndimage.binary_dilation(sand, iterations=reach) & ndimage.binary_dilation(s2_water, iterations=reach)
+        codes[sand | wet] = SAND
+        # waves return echoes, so the sea is not empty in the scan: water is what Sentinel-2 sees as water
+        codes[s2_water] = WATER
     return codes, x0, y1, cell
 
 
@@ -134,7 +176,7 @@ def apply_overlay(cover: np.ndarray, x0: float, y1: float, codes: np.ndarray, ox
     block = np.zeros((len(shifts), *cover.shape), dtype=np.uint8)
     for k, (dr, dc) in enumerate(shifts):
         block[k][np.ix_(valid_rows, valid_cols)] = padded[np.ix_(rows[valid_rows] + dr, cols[valid_cols] + dc)]
-    for code, allowed in ((WATER, (0,)), (SEALED, (5, 6, 7, 8)), (RAIL, (5, 6, 7, 8))):
+    for code, allowed in ((WATER, (0, 5, 6, 7, 8)), (SEALED, (5, 6, 7, 8)), (RAIL, (5, 6, 7, 8)), (SAND, (5, 6, 7, 8))):
         out[((block == code).sum(axis=0) >= len(shifts) / 2) & np.isin(cover, allowed)] = code
     return out
 

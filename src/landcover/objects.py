@@ -43,6 +43,11 @@ MAX_CROWN_RADIUS = 8.0       # m
 MIN_BELOW = 0.10             # share of a tree's returns from below 70% of its height; less is a wire or a pole top
 MAST_SLENDER = 0.06          # crown radius over height: below this, and at least MAST_HEIGHT tall, it is a mast, not a tree
 MAST_HEIGHT = 15.0           # m
+MAST_STEP = 2.0              # m: height steps in which a mast must show returns ...
+MAST_CONTINUITY = 0.6        # ... in at least this share of them, within 2 m of its axis
+MAST_FROM_BUILDING = 3.0     # m: closer to a building, a slender "tree" is wall points
+MAST_ALONE_RADIUS = 5.0      # m: around the top ...
+MAST_ALONE_CELLS = 16        # ... at most this many 1 m cells reach half the mast's height
 
 
 @dataclass
@@ -200,10 +205,10 @@ def _group_percentile(key: np.ndarray, value: np.ndarray, groups: int, q: float,
     return out
 
 
-def find_trees(p: AreaPoints, g: Grids) -> tuple[list[dict], list[dict]]:
+def find_trees(p: AreaPoints, g: Grids, buildings: np.ndarray) -> tuple[list[dict], list[dict]]:
     """Single trees and masts: tops from the canopy height model, crowns by climbing to the top,
     crown shape from the returns. A tall object far too slender for a tree (a lattice tower) is
-    returned as a mast.
+    returned as a mast. `buildings` marks the cells of the modelled buildings.
 
     Each tree gets the radius of its crown measured at six heights in eight directions, so a crown
     comes out lopsided, narrow or wide as scanned. In closed forest neighbouring crowns share
@@ -284,14 +289,28 @@ def find_trees(p: AreaPoints, g: Grids) -> tuple[list[dict], list[dict]]:
     profile[:, -1] = np.minimum(profile[:, -1], 0.6 * widest)
     profile = np.clip(profile, 0.3, np.minimum(MAX_CROWN_RADIUS, 0.7 * height)[:, None, None])
 
+    # A mast is tall, far too slender for a tree, has returns all the way up (wires hanging between
+    # pylons do not), stands alone at its upper half (a tree in a group does not) and away from
+    # buildings (wall and balcony points of a tower block, classified as vegetation, are slender too).
     slender = profile[:, 1:5].mean(axis=(1, 2)) / height
-    is_mast = (slender < MAST_SLENDER) & (height >= MAST_HEIGHT)
+    candidate = (slender < MAST_SLENDER) & (height >= MAST_HEIGHT)
+    near_axis = dist <= 2.0
+    steps = np.unique(owner[near_axis] * 64 + np.minimum((hag[near_axis] / MAST_STEP).astype(np.int64), 63))
+    continuity = np.bincount(steps // 64, minlength=n) / np.maximum(np.ceil((height - 1.0) / MAST_STEP), 1)
+    # distance to the modelled buildings, not to building points: a pole's own points are often classified as building
+    from_building = ndimage.distance_transform_edt(~buildings)[rows, cols] * CELL
+    reach = int(MAST_ALONE_RADIUS / CELL)
+    is_mast = np.zeros(n, dtype=bool)
+    for k in np.flatnonzero(candidate & (continuity >= MAST_CONTINUITY) & (from_building >= MAST_FROM_BUILDING)):
+        around = canopy[max(rows[k] - reach, 0) : rows[k] + reach + 1, max(cols[k] - reach, 0) : cols[k] + reach + 1]
+        is_mast[k] = (around >= 0.5 * height[k]).sum() <= MAST_ALONE_CELLS
+    wall = candidate & (from_building < MAST_FROM_BUILDING)               # neither a tree nor a mast
+    is_tree = (below >= MIN_BELOW) & ~is_mast & ~wall
     found = [{"x": round(float(top_x[i]), 2), "y": round(float(top_y[i]), 2), "ground": round(float(g.terrain[rows[i], cols[i]]), 2),
               "height": round(float(height[i]), 2), "crown_radius": round(float(radius[i]), 2), "crown_base": round(float(base[i]), 2),
               "crown_area": float(area[i]), "returns": int(returns[i]), "profile": profile[i], "width": round(float(2 * profile[i, 1:5].mean()), 2),
-              "rgb": [int(v) for v in g.canopy_rgb[rows[i], cols[i]]]} for i in range(n) if below[i] >= MIN_BELOW or is_mast[i]]
-    kinds = is_mast[(below >= MIN_BELOW) | is_mast]
-    return [t for t, mast in zip(found, kinds, strict=True) if not mast], [t for t, mast in zip(found, kinds, strict=True) if mast]
+              "rgb": [int(v) for v in g.canopy_rgb[rows[i], cols[i]]]} for i in range(n)]
+    return [found[i] for i in np.flatnonzero(is_tree)], [found[i] for i in np.flatnonzero(is_mast)]
 
 
 def see_through(g: Grids, cells: np.ndarray) -> float:
@@ -357,7 +376,7 @@ def build_objects(cfg: Config, area: str = "validation") -> tuple[AreaPoints, Gr
     cols = np.clip(((points.x - grids.x0) / CELL).astype(np.int64), 0, grids.shape[1] - 1)
     stray = (points.cover == 2) & ~kept[rows, cols]
     points.cover[stray] = 8
-    trees, masts = find_trees(points, grids)
+    trees, masts = find_trees(points, grids, np.isin(labels, [b["label"] for b in buildings]))
     for m in masts:                                                       # its returns are not vegetation
         points.cover[(points.cover == 3) & (np.hypot(points.x - m["x"], points.y - m["y"]) < 4.0)] = 8
     _geojson(cfg.out_dir / f"{area}_buildings.geojson", "buildings", [

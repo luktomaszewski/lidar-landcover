@@ -18,6 +18,7 @@ LEGEND: dict[int, tuple[str, tuple[int, int, int]]] = {
     8: ("ground under cover and other", (205, 195, 170)),
     9: ("sealed surface (dark asphalt)", (70, 70, 80)),
     10: ("railway ballast", (150, 70, 160)),
+    11: ("sand and bright bare ground", (240, 225, 160)),
 }
 
 
