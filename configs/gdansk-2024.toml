@@ -57,6 +57,7 @@ buffer = 15.0
 geometry_min_height = 0.3
 
 [model]
+training = ["../config.toml", "gdansk-2024.toml"]   # the same two runs, in the same order, as in config.toml
 scheme = "base"
 feature_set = "lidar+nir+s2"
 points_per_class = 400000

@@ -318,3 +318,23 @@ Each model was applied, unchanged, to the result area of the other flight; a thi
 - **One model for both loses nothing** against either area's own model, and in Gdansk it gains 1.5 points overall: the Gdansk tiles have 351 water points to learn from, the joint sample adds the water of the other area.
 - **Uncalibrated intensity is not what limits transfer.** Without raw intensity and the photo bands (32 of 39 features) the village model does worse in the city, not better (91.0%, building 0.817), and every model loses building F1 at home (0.846 and 0.881). The expectation that dropping them would help was wrong.
 - Two areas, two directions: this says the classifier can transfer, not how far. The hand-made rules are a separate matter (see "Second area").
+
+### One model for both areas, adopted
+
+Both configs now list the training tiles of both runs (`[model] training`), so each trains the same model (800 000 points of ground and of vegetation, 526 000 of building, 252 000 of water). Everything downstream was recomputed for both areas. Local model -> joint model:
+
+| | near Wroclaw | Gdansk |
+|---|---|---|
+| agreement with the vendor, all points | 99.3% -> 99.0% | 97.4% -> 98.9% |
+| F1 building | 0.92 -> 0.924 | 0.956 -> 0.952 |
+| F1 water | 0.08 -> 0.04 | 0.05 -> 0.97 |
+| BDOT10k water shown as water | 47% -> 47% | 95% -> 99% |
+| BDOT10k buildings found | 300 -> 297 of 312 | 796 -> 794 of 952 |
+| OpenStreetMap buildings found | 427 -> 430 of 480 | 1109 -> 1114 of 1358 |
+| mapped buildings that pair one-to-one | 99 -> 86 of 315 | 312 -> 308 of 1303 |
+| collector roads shown as sealed | 74% -> 72% | 72% -> 74% |
+| masts | 1 -> 1 | 3 -> 1 |
+
+- The gain is the sea: the classifier itself now finds it (F1 0.97), where the local model had 351 water points to learn from. Near Wroclaw the classifier's water is as poor as before; the map's water there comes from the rules.
+- Elsewhere the two models are within a point or two of each other, in both directions. Near Wroclaw fewer buildings pair one-to-one (the joint model merges neighbours a little more often), and in Gdansk two of the three masts are gone; neither was looked into.
+- The tables in the sections above describe the local models.

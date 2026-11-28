@@ -54,6 +54,8 @@ buffer = 15.0               # m; margin taken from neighbouring tiles to avoid s
 geometry_min_height = 0.3   # m; neighbourhood geometry is computed only above this height (it is the slow part and tells nothing about ground)
 
 [model]
+# One model is trained on the training tiles of both areas; each run that lists them trains the same model (RESULTS.md, "Transfer").
+training = ["config.toml", "configs/gdansk-2024.toml"]   # relative to this file; leave out to train on this run only
 scheme = "base"             # base | vendor  (see src/landcover/classes.py)
 feature_set = "lidar+nir+s2"  # lidar | lidar+rgb | lidar+nir | lidar+nir+s2 | lidar+rgb+s2
 points_per_class = 400000   # training points sampled per class

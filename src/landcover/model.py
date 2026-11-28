@@ -15,7 +15,7 @@ import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
 
 from .classes import IGNORE, SCHEMES, Scheme
-from .config import Config
+from .config import Config, load_config
 from .features import ALL, FEATURE_SETS
 from .process import load_tile
 
@@ -24,7 +24,7 @@ def feature_columns(feature_set: str) -> list[int]:
     return [ALL.index(name) for name in FEATURE_SETS[feature_set]]
 
 
-def training_sample(cfg: Config, scheme: Scheme, feature_set: str) -> tuple[np.ndarray, np.ndarray]:
+def _sample(cfg: Config, scheme: Scheme, feature_set: str) -> tuple[np.ndarray, np.ndarray]:
     rng = np.random.default_rng(cfg.seed)
     cols = feature_columns(feature_set)
     tiles = cfg.tiles("train")
@@ -41,6 +41,14 @@ def training_sample(cfg: Config, scheme: Scheme, feature_set: str) -> tuple[np.n
             Xs.append(t["X"][np.sort(idx)][:, cols].astype(np.float32))
             ys.append(np.full(len(idx), c, dtype=np.uint8))
     return np.concatenate(Xs), np.concatenate(ys)
+
+
+def training_sample(cfg: Config, scheme: Scheme, feature_set: str) -> tuple[np.ndarray, np.ndarray]:
+    """Training points: from this run's training tiles, or from those of every run listed under
+    [model] training (always in the listed order, so each run that lists them trains the same model)."""
+    sources = [load_config(path) for path in cfg.training] or [cfg]
+    parts = [_sample(source, scheme, feature_set) for source in sources]
+    return np.concatenate([X for X, _ in parts]), np.concatenate([y for _, y in parts])
 
 
 def model_path(cfg: Config, scheme: str, feature_set: str) -> Path:
@@ -64,7 +72,7 @@ def train(cfg: Config, scheme_name: str | None = None, feature_set: str | None =
     joblib.dump({"model": clf, "scheme": scheme.name, "feature_set": feature_set, "features": FEATURE_SETS[feature_set]}, path)
     path.with_suffix(".json").write_text(json.dumps({
         "scheme": scheme.name, "feature_set": feature_set, "features": FEATURE_SETS[feature_set],
-        "train_tiles": list(cfg.tiles("train")), "sample": dict(zip(scheme.classes, counts.tolist(), strict=True)),
+        "train_tiles": [t for source in ([load_config(path) for path in cfg.training] or [cfg]) for t in source.tiles("train")], "sample": dict(zip(scheme.classes, counts.tolist(), strict=True)),
         "iterations": int(clf.n_iter_), "series": cfg.series, "year": cfg.year,
     }, indent=2))
     print(f"model saved: {path} ({clf.n_iter_} iterations)")
