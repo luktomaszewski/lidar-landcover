@@ -16,6 +16,7 @@ import rasterio
 from .config import Config
 from .landcover import LEGEND
 from .objects import CELL, CROWN_LEVELS, CROWN_SECTORS, Grids, build_objects
+from .reference import OSM_GROUPS, fetch_osm_lines
 
 TERRAIN_STEP = 4            # terrain surface uses every n-th cell of the 1 m grid
 TREE_COLOUR = (46, 125, 50)
@@ -132,6 +133,35 @@ def tree_mesh(trees: list[dict], centre: tuple[float, float, float], limit: int,
     return mesh
 
 
+def osm_mesh(lines: list[dict], g: Grids, centre: tuple[float, float, float]) -> Mesh:
+    """OpenStreetMap lines as flat ribbons lying just above the terrain. A reference to look at
+    next to the result; nothing from it enters the classification or the objects."""
+    mesh = Mesh()
+    for line in lines:
+        colour, width = OSM_GROUPS[line["group"]]
+        xy = np.asarray(line["xy"], dtype=np.float64)
+        along = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        if along[-1] < 0.5:
+            continue
+        steps = np.unique(np.r_[along, np.arange(0.0, along[-1], 4.0)])          # follow the terrain every 4 m
+        x, y = np.interp(steps, along, xy[:, 0]), np.interp(steps, along, xy[:, 1])
+        rows, cols = ((g.y1 - y) / CELL).astype(np.int64), ((x - g.x0) / CELL).astype(np.int64)
+        inside = (rows >= 0) & (rows < g.shape[0]) & (cols >= 0) & (cols < g.shape[1])
+        inside[inside] &= g.covered[rows[inside], cols[inside]]
+        if inside.sum() < 2:
+            continue
+        z = np.zeros(len(x))
+        z[inside] = g.terrain[rows[inside], cols[inside]] + 0.6
+        dx, dy = np.gradient(x), np.gradient(y)
+        norm = np.maximum(np.hypot(dx, dy), 1e-6)
+        ox, oy = -dy / norm * width / 2, dx / norm * width / 2
+        pos = np.column_stack([np.r_[x + ox, x - ox] - centre[0], np.r_[y + oy, y - oy] - centre[1], np.r_[z, z] - centre[2]])
+        n = len(x)
+        i = np.flatnonzero(inside[:-1] & inside[1:])
+        mesh.add(pos, colour, np.column_stack([i, i + 1, i + n, i + 1, i + 1 + n, i + n]).ravel(), colour)
+    return mesh
+
+
 def build_viewer(cfg: Config, area: str = "validation", max_points: int = 300_000, max_trees: int = 15_000) -> None:
     rng = np.random.default_rng(cfg.seed)
     points, grids, buildings, trees, masts, _ = build_objects(cfg, area)
@@ -165,13 +195,20 @@ def build_viewer(cfg: Config, area: str = "validation", max_points: int = 300_00
         i = np.arange(4)
         j = (i + 1) % 4
         meshes["buildings"].add(column, MAST_COLOUR, np.column_stack([i, j, i + 4, j, j + 4, i + 4]).ravel(), MAST_COLOUR)
+    try:                                                                  # reference layer; the viewer works without it
+        osm = fetch_osm_lines(cfg, area, (float(points.x.min()), float(points.y.min()), float(points.x.max()), float(points.y.max())))
+    except SystemExit as error:
+        print(f"OpenStreetMap layer left out: {error}", flush=True)
+        osm = []
+    meshes["osm"] = osm_mesh(osm, grids, centre)
     meta = {
         "title": f"{area} area, {cfg.series} {cfg.year}",
         "count": len(pos),
         "radius": float(np.hypot(pos[:, 0], pos[:, 1]).max()),
         "legend": [{"code": code, "name": name, "colour": list(colour), "share": shares[code]} for code, (name, colour) in LEGEND.items()],
         "layers": [{"key": "terrain", "name": "terrain surface"}, {"key": "buildings", "name": f"buildings ({len(buildings)}) and masts ({len(masts)})"},
-                   {"key": "trees", "name": f"trees ({min(len(trees), max_trees)} of {len(trees)})"}],
+                   {"key": "trees", "name": f"trees ({min(len(trees), max_trees)} of {len(trees)})"},
+                   {"key": "osm", "name": "OpenStreetMap, for comparison (not used by the model)", "off": True}],
         "cell": CELL * TERRAIN_STEP,
     }
     data = {key: mesh.encoded() for key, mesh in meshes.items()}
@@ -204,7 +241,8 @@ TEMPLATE = r"""<!doctype html>
   <label class="row"><input type="radio" name="mode" value="1"><span>colour from aerial photos</span></label><hr><div id="legend"></div>
   <div class="ctl"><span>point size</span><input id="size" type="range" min="1" max="6" step="0.5" value="2"></div>
   <div class="ctl"><span>height &times;</span><input id="zscale" type="range" min="1" max="5" step="0.5" value="1"></div>
-  <div id="help">drag: rotate &middot; shift-drag or right-drag: pan &middot; wheel: zoom</div></div>
+  <div id="help">drag: rotate &middot; shift-drag or right-drag: pan &middot; wheel: zoom<br>
+    OpenStreetMap layer: pink buildings, white roads, black railways, cyan water, yellow power lines. &copy; OpenStreetMap contributors</div></div>
 <script>
 (async () => {
 const META = __META__;
@@ -239,11 +277,11 @@ const mfs = `#extension GL_OES_standard_derivatives : enable
 const mprog = gl.createProgram(); gl.attachShader(mprog, shader(gl.VERTEX_SHADER, mvs)); gl.attachShader(mprog, shader(gl.FRAGMENT_SHADER, mfs)); gl.linkProgram(mprog);
 const layers = {points: {on: true}};
 for (const item of META.layers) { const d = MESHES[item.key]; if (!d.triangles) continue;
-  layers[item.key] = {on: true, pos: make(new Float32Array((await bytes(d.pos)).buffer), gl.ARRAY_BUFFER), col: make(await bytes(d.col), gl.ARRAY_BUFFER),
+  layers[item.key] = {on: !item.off, pos: make(new Float32Array((await bytes(d.pos)).buffer), gl.ARRAY_BUFFER), col: make(await bytes(d.col), gl.ARRAY_BUFFER),
     photo: make(await bytes(d.photo), gl.ARRAY_BUFFER), idx: make(new Uint32Array((await bytes(d.idx)).buffer), gl.ELEMENT_ARRAY_BUFFER), n: d.triangles * 3}; }
 const layerBox = document.getElementById("layers");
 for (const item of [{key: "points", name: "point cloud"}, ...META.layers]) { if (!layers[item.key]) continue;
-  const row = document.createElement("label"); row.className = "row"; row.innerHTML = `<input type="checkbox" checked><span>${item.name}</span>`;
+  const row = document.createElement("label"); row.className = "row"; row.innerHTML = `<input type="checkbox" ${layers[item.key].on ? "checked" : ""}><span>${item.name}</span>`;
   row.querySelector("input").onchange = e => { layers[item.key].on = e.target.checked; draw(); }; layerBox.appendChild(row); }
 const pal = new Float32Array(48).fill(1), on = new Float32Array(16).fill(0);
 document.getElementById("title").textContent = META.title + " – " + META.count.toLocaleString() + " points";
@@ -277,7 +315,7 @@ function draw(){ const dpr = window.devicePixelRatio || 1, w = canvas.clientWidt
   gl.uniformMatrix4fv(gl.getUniformLocation(mprog, "m"), false, m); gl.uniform1f(gl.getUniformLocation(mprog, "zs"), zs);
   gl.uniform1f(gl.getUniformLocation(mprog, "photo"), photo);
   const mp = gl.getAttribLocation(mprog, "p"), mc = gl.getAttribLocation(mprog, "c"), mh = gl.getAttribLocation(mprog, "ph");
-  for (const key of ["terrain", "buildings", "trees"]) { const L = layers[key]; if (!L || !L.on) continue;
+  for (const key of ["terrain", "buildings", "trees", "osm"]) { const L = layers[key]; if (!L || !L.on) continue;
     gl.bindBuffer(gl.ARRAY_BUFFER, L.pos); gl.enableVertexAttribArray(mp); gl.vertexAttribPointer(mp, 3, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, L.col); gl.enableVertexAttribArray(mc); gl.vertexAttribPointer(mc, 3, gl.UNSIGNED_BYTE, true, 0, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, L.photo); gl.enableVertexAttribArray(mh); gl.vertexAttribPointer(mh, 3, gl.UNSIGNED_BYTE, true, 0, 0);

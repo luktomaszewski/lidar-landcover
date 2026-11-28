@@ -74,6 +74,54 @@ def fetch_osm_buildings(cfg: Config, area: str, bounds: tuple[float, float, floa
     return [shape(f["geometry"]).buffer(0) for f in json.loads(path.read_text())["features"]]
 
 
+OSM_GROUPS = {            # group: (colour, ribbon width in m) - how the viewer draws the reference layer
+    "building": ((255, 0, 200), 0.6), "road": ((255, 255, 255), 1.2), "railway": ((20, 20, 20), 1.2),
+    "water": ((0, 220, 255), 0.8), "power": ((255, 215, 0), 0.6),
+}
+
+
+def _overpass(query: str) -> list[dict]:
+    for server in OVERPASS:
+        request = urllib.request.Request(server, data=urllib.parse.urlencode({"data": query}).encode(),
+                                         headers={"User-Agent": "lidar-landcover (research script)"})
+        try:
+            with urllib.request.urlopen(request, timeout=180) as resp:
+                return json.load(resp)["elements"]
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+            print(f"  {server}: {error}", flush=True)
+    raise SystemExit("No Overpass server answered; try again later")
+
+
+def fetch_osm_lines(cfg: Config, area: str, bounds: tuple[float, float, float, float]) -> list[dict]:
+    """OpenStreetMap ways inside `bounds` (EPSG:2180) as lines for display: {"group", "closed", "xy"}.
+    Buildings and water areas come as closed outlines; poles and pylons as short crosses. Cached on disk."""
+    path = cfg.data_dir / "raw" / "osm" / f"lines_{cfg.series}_{cfg.year}_{area}.json"
+    if not path.exists():
+        to_geo = Transformer.from_crs(2180, 4326, always_xy=True)
+        lon, lat = to_geo.transform([bounds[0], bounds[2]], [bounds[1], bounds[3]])
+        box = f"({min(lat)},{min(lon)},{max(lat)},{max(lon)})"
+        query = (f'[out:json][timeout:120];(way["building"]{box};way["highway"]{box};way["railway"]{box};way["waterway"]{box};'
+                 f'way["natural"="water"]{box};way["power"~"^(line|minor_line)$"]{box};node["power"~"^(pole|tower)$"]{box};);out geom;')
+        to_map = Transformer.from_crs(4326, 2180, always_xy=True)
+        lines = []
+        for el in _overpass(query):
+            tags = el.get("tags", {})
+            if el["type"] == "node":
+                x, y = to_map.transform(el["lon"], el["lat"])
+                lines += [{"group": "power", "closed": False, "xy": [[x - 1.5, y], [x + 1.5, y]]}, {"group": "power", "closed": False, "xy": [[x, y - 1.5], [x, y + 1.5]]}]
+                continue
+            if len(el.get("geometry", [])) < 2:
+                continue
+            group = ("building" if "building" in tags else "railway" if "railway" in tags else "power" if "power" in tags
+                     else "water" if "waterway" in tags or tags.get("natural") == "water" else "road")
+            x, y = to_map.transform([p["lon"] for p in el["geometry"]], [p["lat"] for p in el["geometry"]])
+            lines.append({"group": group, "closed": group == "building" or tags.get("natural") == "water",
+                          "xy": [[round(a, 2), round(b, 2)] for a, b in zip(x, y, strict=True)]})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(lines))
+    return json.loads(path.read_text())
+
+
 BDOT_URL = "https://opendata.geoportal.gov.pl/bdot10k/schemat2021/GPKG/{woj}/{teryt}_GPKG.zip"
 HARD_SURFACES = ("masa bitumiczna", "beton", "kostka kamienna", "kostka prefabrykowana", "płyty betonowe", "bruk", "klinkier")
 
