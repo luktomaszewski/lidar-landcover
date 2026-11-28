@@ -45,9 +45,9 @@ MAST_SLENDER = 0.06          # crown radius over height: below this, and at leas
 MAST_HEIGHT = 15.0           # m
 MAST_STEP = 2.0              # m: height steps in which a mast must show returns ...
 MAST_CONTINUITY = 0.6        # ... in at least this share of them, within 2 m of its axis
-MAST_FROM_BUILDING = 3.0     # m: closer to a building, a slender "tree" is wall points
-MAST_ALONE_RADIUS = 5.0      # m: around the top ...
-MAST_ALONE_CELLS = 16        # ... at most this many 1 m cells reach half the mast's height
+MAST_FROM_BUILDING = 3.0     # m: closer to a building at least half as tall, a slender "tree" is wall points
+MAST_RING = (4.0, 6.0)       # m from the axis: in this ring ...
+MAST_RING_CELLS = 3          # ... at most this many 1 m cells reach half the mast's height (a mast stands alone, a tree in a group does not)
 
 
 @dataclass
@@ -297,13 +297,22 @@ def find_trees(p: AreaPoints, g: Grids, buildings: np.ndarray) -> tuple[list[dic
     near_axis = dist <= 2.0
     steps = np.unique(owner[near_axis] * 64 + np.minimum((hag[near_axis] / MAST_STEP).astype(np.int64), 63))
     continuity = np.bincount(steps // 64, minlength=n) / np.maximum(np.ceil((height - 1.0) / MAST_STEP), 1)
-    # distance to the modelled buildings, not to building points: a pole's own points are often classified as building
-    from_building = ndimage.distance_transform_edt(~buildings)[rows, cols] * CELL
-    reach = int(MAST_ALONE_RADIUS / CELL)
+    # Beside a wall means beside a modelled building that is itself tall: a pole's own points are often
+    # classified as building, and a mast may have a low equipment hut at its foot.
+    from_building = np.full(n, np.inf)
+    span = int(np.ceil(MAST_FROM_BUILDING / CELL))
+    for k in np.flatnonzero(candidate):
+        window = (slice(max(rows[k] - span, 0), rows[k] + span + 1), slice(max(cols[k] - span, 0), cols[k] + span + 1))
+        if (buildings[window] & (g.roof[window] >= 0.5 * height[k])).any():
+            from_building[k] = 0.0
+    reach = int(MAST_RING[1] / CELL)
+    offset = np.hypot(*np.mgrid[-reach : reach + 1, -reach : reach + 1]) * CELL
+    ring = (offset >= MAST_RING[0]) & (offset <= MAST_RING[1])
+    padded = np.pad(canopy, reach)
     is_mast = np.zeros(n, dtype=bool)
     for k in np.flatnonzero(candidate & (continuity >= MAST_CONTINUITY) & (from_building >= MAST_FROM_BUILDING)):
-        around = canopy[max(rows[k] - reach, 0) : rows[k] + reach + 1, max(cols[k] - reach, 0) : cols[k] + reach + 1]
-        is_mast[k] = (around >= 0.5 * height[k]).sum() <= MAST_ALONE_CELLS
+        around = padded[rows[k] : rows[k] + 2 * reach + 1, cols[k] : cols[k] + 2 * reach + 1]
+        is_mast[k] = ((around >= 0.5 * height[k]) & ring).sum() <= MAST_RING_CELLS
     wall = candidate & (from_building < MAST_FROM_BUILDING)               # neither a tree nor a mast
     is_tree = (below >= MIN_BELOW) & ~is_mast & ~wall
     found = [{"x": round(float(top_x[i]), 2), "y": round(float(top_y[i]), 2), "ground": round(float(g.terrain[rows[i], cols[i]]), 2),

@@ -184,7 +184,7 @@ The vendor classification has no class for them. Of the returns above 3 m on pol
 
 - **A model with an extra class trained on the vendor's code 1 (`--scheme base+other`) was tried and not adopted.** The class reaches F1 0.36 on the validation area (0.87 on the training area), finds 74% of the unclassified returns on mapped lines but 14% of those on mapped poles and none on the mast, and building F1 falls from 0.92 to 0.87.
 - **Wires**: tree objects with no returns below 70% of their height are dropped (see Objects above); wires above vegetation stay.
-- **Masts**: a tree object at least 15 m tall whose crown radius is under 6% of its height is a mast. One object qualifies, the real mast (ratio 0.04; trees 0.15-0.46). One example is no test of the rule.
+- **Masts**: a tree object at least 15 m tall whose crown radius is under 6% of its height, with returns in at least 60% of the 2 m height steps near its axis, at most 3 cells reaching half its height in the ring 4-6 m around it, and no modelled building at least half as tall within 3 m. One object qualifies here, the real mast (ratio 0.04; trees 0.15-0.46). The last three conditions come from the second area (see Gdansk below).
 - **Poles are not found.** A pole with its wires is not slender (ratio 0.11-0.40, inside the range of trees), and is one cell wide, so it is no longer a tree either: it is simply absent from the objects.
 
 ### Land-cover map against BDOT10k (March 2025, validation area)
@@ -198,10 +198,10 @@ Each row: where BDOT10k has the class, what our map shows (share of the row's ar
 | arable land | 75.7 ha | arable 73%, grassland 17%, trees 4% |
 | grassland | 61.1 ha | grassland 44%, trees 30%, arable 14%, shrubs 9% |
 | water | 3.48 ha | water 47%, trees 30%, arable 9%, grassland 7%, shrubs 7% |
-| watercourse line, 1 m each side | 0.82 ha | water 37%, trees 50% |
-| paved road, centre strip: collector roads | 0.84 ha | sealed 72%, never-green 7%, water 6%, building 6%, arable 5% |
-| paved road, centre strip: local and internal | 0.55 ha | sealed 1%, grassland 46%, trees 25%, arable 12%, never-green 11% |
-| railway track, 1.5 m each side | 0.23 ha | railway ballast 91%, building 6% |
+| watercourse line, 1 m each side | 0.82 ha | water 38%, trees 50% |
+| paved road, centre strip: collector roads | 0.84 ha | sealed 74%, never-green 7%, water 6%, building 6%, arable 5% |
+| paved road, centre strip: local and internal | 0.55 ha | sealed 3%, grassland 46%, trees 25%, arable 12%, never-green 11% |
+| railway track, 1.5 m each side | 0.23 ha | railway ballast 92%, building 6% |
 
 Areas now include cells without any return inside the surveyed area (the earlier table left them out, which hid most of the water: 30% of mapped water had no returns).
 
@@ -218,3 +218,49 @@ Three rules on a 0.5 m grid were added after the first comparison (`overlay.py`)
 - A third of the mapped water lies under tree crowns, and the map shows the top of what is there; narrow streams in forest are not found.
 - BDOT10k "grassland" includes meadows with trees and gardens, so the 30% trees in that row is not all error.
 - All thresholds of the three rules were set on this area with BDOT10k in view; they are unchecked elsewhere.
+
+The table above is the state after the rules were revised on a second area (next section); thresholds are now relative to green ground of the same flight (sealed: under 50% of its median intensity, ballast: under 38%) and "not green" is NDVI below 0 in the colour-infrared photo.
+
+## Second area: Gdansk, October 2024 flight
+
+Zaspa, Przymorze and the beach at Brzezno: tall housing blocks, a park, sand, open sea. 19 sheets (5.6 km2) for results, 8 neighbouring sheets for training; the model was trained again here. The index calls the flight "12 pts/m2"; the files hold about 75 pts/m2, and every third point was used. Config: `configs/gdansk-2024.toml`.
+
+Agreement of the point classification with the vendor on the result area (70 M points): 97.3% overall; F1 ground 0.97, vegetation 0.99, building 0.955, water 0.04 (the training sheets hold 351 water points).
+
+**What did not transfer from the first area, and what was changed:**
+
+| rule as built on the first area | in Gdansk | change | first area afterwards |
+|---|---|---|---|
+| water = cells without returns | 19% of mapped water (waves return echoes) | plus: yearly median MNDWI of Sentinel-2 above 0.2 | unchanged, 47% (waters there are narrower than a 10 m pixel) |
+| sealed = under 50% of the median ground intensity, NDVI under -0.2 | 0% of roads (the median ground of a city is itself paved; the photo series has another NDVI scale: asphalt -0.06 against -0.31) | reference = green ground; NDVI under 0 | 74% of collector roads (72% before) |
+| ballast = darkest sealed cells | none on tracks, 13% of collector roads called railway (ballast is as dark as asphalt here) | the rule is a config switch, off by default | 92% with the switch on |
+| mast = tall and slender | 37 objects: about 15 spans of high-voltage wires, about 11 walls of tower blocks, about 6 real poles, 3 trees (judged from side views) | three more conditions (Objects section) | the one real mast still found |
+| 0.5 m grid at 25 pts/m2 or more | scan lines lie further apart than 0.5 m: a third of the cells empty | 1 m grid where over 5% of 0.5 m cells are empty | unchanged (0.5 m) |
+
+A first attempt at a threshold relative to green ground (42%, fitted to Gdansk) cut the collector road of the first area from 72% to 30% and lost its railway and its mast: asphalt returns 46% of the intensity of green ground there and 37% in Gdansk. The ratio is not a constant of the material; 50% happens to cover both flights.
+
+**Land-cover map against BDOT10k after the changes (share of the row's area):**
+
+| BDOT10k class | area | our map |
+|---|---|---|
+| water (mostly sea) | 75.4 ha | water 95%, sealed 3% |
+| forest | 74.4 ha | trees 94% |
+| building | 37.0 ha | building 93% |
+| grassland | 206.7 ha | grassland 36%, trees 43%, never-green 12%, sealed 3% |
+| paved road, centre strip: collector roads | 7.2 ha | sealed 71%, never-green 10%, building 5% |
+| paved road, centre strip: local and internal | 11.9 ha | sealed 51%, never-green 24%, trees 14% |
+| railway track, 1.5 m each side | 1.4 ha | sealed 41%, never-green 17% |
+
+- BDOT10k "grassland" is mostly estate greenery with trees here.
+- **Sand** (new class): never vegetated in Sentinel-2 (yearly high NDVI under 0.3), not green in the photo, at least 75% as bright as green ground, in patches of 100 m2 or more; dark ground within 15 m of both sand and water is wet sand. 13.7 ha, about 12 ha of it the beach; the other 1.7 ha was not inspected. A narrow strip of wet sand at the waterline is still drawn as never-green or sealed. Fitted to one beach.
+
+**Objects:** 851 building candidates, 710 buildings (48.5 ha, 5566 roof faces), 16 302 trees, 3 masts.
+
+| reference | footprints | found by us | our objects confirmed | reference area covered | our area on a footprint |
+|---|---|---|---|---|---|
+| BDOT10k | 952 (43.5 ha) | 779 (82%) | 458 of 710 (65%) | 77% | 69% |
+| OpenStreetMap | 1358 (42.1 ha) | 1096 (81%) | 495 of 710 (70%) | 77% | 67% |
+
+- The see-through and roof tests rejected 141 candidates, 7-8 of them on a mapped footprint. On the first area, where the thresholds were set, none was lost.
+- Masts: the 3 that remain are among the about 6 judged real in the side views; thin poles return too few echoes for the continuity condition. High-voltage wires are removed from the trees but are not objects.
+- Not checked by eye: the 3D viewer after the last rebuild, the sand outside the beach, the building objects.

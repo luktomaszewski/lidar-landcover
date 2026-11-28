@@ -30,8 +30,8 @@ WATER, SEALED, RAIL, SAND = 1, 9, 10, 11     # legend codes (landcover.py)
 GROUND_LEVEL = 0.3                  # m
 MIN_GROUND_RETURNS = 3              # per cell, to trust its mean intensity
 GREEN_NDVI = 0.2                    # colour-infrared photo: ground that is green (the intensity reference)
-SEALED_INTENSITY = 0.42             # share of the median intensity of green ground
-RAIL_INTENSITY = 0.30
+SEALED_INTENSITY = 0.50             # share of the median intensity of green ground (asphalt: 0.46 near Wroclaw, 0.37 in Gdansk)
+RAIL_INTENSITY = 0.38
 SEALED_NDVI = 0.0                   # colour-infrared photo: not green. Photo series differ in scale, so no finer threshold holds
 S2_WATER = 0.2                      # yearly median MNDWI of Sentinel-2 above this: water
 SAND_INTENSITY = 0.75               # share of the median intensity of green ground: sand is about as bright as grass
@@ -120,6 +120,9 @@ def overlay_codes(cfg: Config, area: str) -> tuple[np.ndarray, float, float, flo
     green = known & (ndvi > GREEN_NDVI)
     reference = float(np.median(intensity[green])) if green.sum() >= 1000 else float(np.median(intensity[known])) * 1.2
     relative = intensity / max(reference, 1.0)
+    quantiles = np.percentile(relative[known & (ndvi < SEALED_NDVI)], [5, 10, 25, 50]).round(2).tolist()
+    print(f"{area}: overlay grid {cell} m; green-ground intensity {reference:.0f} ({int(green.sum())} cells), all ground {np.median(intensity[known]):.0f}; "
+          f"non-green ground relative to it, 5/10/25/50%: {quantiles}", flush=True)
     square = np.ones((3, 3), bool) if cell < 1.0 else np.ones((2, 2), bool)
     window = int(RAIL_WINDOW / cell) | 1
     dark = known & (relative < SEALED_INTENSITY) & (ndvi < SEALED_NDVI)
