@@ -300,3 +300,21 @@ Every modelled building gets a number of storeys (roof height minus 1 m, over 3 
 - Shops and warehouses are spread over hall, low small building and large building: one storey of 4-5 m is not always under the 5.5 m limit, and many are small.
 - 10 multi-family blocks in Gdansk came out as "irregular structure": their roofs did not pass the plane test and were modelled as flat levels.
 - **Only a quarter to a third of mapped buildings pair one-to-one.** The rest are found but merged with neighbours (terraces, blocks built wall to wall, a house with its outbuildings) or split. This, not the form, is now the main defect of the building objects.
+
+## Transfer of a trained model between the two areas
+
+Each model was applied, unchanged, to the result area of the other flight; a third model was trained on the training tiles of both. Agreement with the vendor on every seventh point of the result areas (11.4 M near Wroclaw, 10.0 M in Gdansk), feature set `lidar+nir+s2`:
+
+| trained on | tested on | overall | F1 ground | F1 vegetation | F1 building |
+|---|---|---|---|---|---|
+| Wroclaw | Wroclaw | 99.3% | 0.995 | 0.997 | 0.915 |
+| Gdansk | Wroclaw | 99.2% | 0.995 | 0.993 | 0.933 |
+| both | Wroclaw | 99.0% | 0.993 | 0.997 | 0.924 |
+| Gdansk | Gdansk | 97.4% | 0.973 | 0.994 | 0.956 |
+| Wroclaw | Gdansk | 94.9% | 0.950 | 0.986 | 0.891 |
+| both | Gdansk | 98.9% | 0.991 | 0.994 | 0.952 |
+
+- **Transfer is not symmetric.** The city model works in the village as well as the village's own model (buildings even better: 0.933 against 0.915); the village model loses 2.5 points and 0.065 of building F1 in the city. The Gdansk training tiles hold 400 000 building points of many kinds, the Wroclaw ones 125 000 from farms and houses.
+- **One model for both loses nothing** against either area's own model, and in Gdansk it gains 1.5 points overall: the Gdansk tiles have 351 water points to learn from, the joint sample adds the water of the other area.
+- **Uncalibrated intensity is not what limits transfer.** Without raw intensity and the photo bands (32 of 39 features) the village model does worse in the city, not better (91.0%, building 0.817), and every model loses building F1 at home (0.846 and 0.881). The expectation that dropping them would help was wrong.
+- Two areas, two directions: this says the classifier can transfer, not how far. The hand-made rules are a separate matter (see "Second area").

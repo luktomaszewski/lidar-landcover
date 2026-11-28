@@ -28,7 +28,9 @@ Points 1-10 come from one site and one flight (two areas about 3 km apart in the
 
 15. **Rules fitted to one area did not survive the second.** On a city by the sea (Gdansk, another sensor, density and season) the classifier, retrained there, agreed with the vendor as well as before (97.3%, building F1 0.955), but four of the five hand-made rules failed: open water (19% of the sea, because waves return echoes), sealed surfaces (0%), railway (false on roads), masts (37 found, about 6 real). Each was repaired with a cue that holds in both places - Sentinel-2 for large water, intensity relative to green ground, more conditions for masts - and the railway rule became a switch. A first repair fitted to Gdansk alone broke the first area (collector road 72% -> 30%). *Caveat:* two areas are still few; thresholds that fit both are not thereby general. See RESULTS.md.
 
-What these findings do not cover: other terrain beyond these two areas, transfer of a trained model between flights, and accuracy against field truth.
+16. **The trained classifier transfers better than the rules, and unevenly.** Applied unchanged to the other flight, the model trained in the city matched the village model on its own ground (99.2% against 99.3%; buildings 0.933 against 0.915), while the village model lost 2.5 points in the city. A single model trained on both areas was as good as each area's own, and better in Gdansk (98.9% against 97.4%), where the local tiles hold almost no water to learn from. Leaving out uncalibrated intensity and photo bands made transfer worse, not better. *Caveat:* two areas only; agreement is with the vendor's classification.
+
+What these findings do not cover: other terrain beyond these two areas, and accuracy against field truth.
 
 ## Running
 
