@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import rasterio
 from rasterio.transform import from_origin
+from scipy import ndimage
 
 from .classes import SCHEMES, to_las_codes
 from .config import Config
@@ -22,6 +23,7 @@ from .sentinel import composite_path
 from .surface import NAMES as SURFACE_NAMES
 from .surface import PALETTE as SURFACE_PALETTE
 from .surface import plausible_water, surface_type
+from .water import KINDS, water_kinds
 
 PALETTE = {0: (255, 255, 255, 0), 2: (235, 220, 150, 255), 3: (190, 220, 110, 255), 4: (120, 175, 40, 255),
            5: (30, 110, 30, 255), 6: (220, 30, 30, 255), 9: (90, 170, 230, 255)}
@@ -123,6 +125,10 @@ def make_products(cfg: Config, write_laz: bool = True) -> None:
         _write(cfg.out_dir / f"{area}_landcover_1m.tif", cover, x0, y1, 1.0, 0,
                {0: (255, 255, 255, 0)} | {value: (*colour, 255) for value, (_, colour) in LEGEND.items()})
         _preview(cfg.out_dir / f"{area}_landcover.png", cover, f"Land cover, {area} area, {cfg.series} {cfg.year}")
+        kinds = water_kinds(cover == 1, ndimage.binary_fill_holes(cover > 0))
+        _write(cfg.out_dir / f"{area}_water_kinds_1m.tif", kinds, x0, y1, 1.0, 0,
+               {0: (255, 255, 255, 0)} | {code: (*kind.colour, 255) for code, kind in KINDS.items()})
+        print(f"{area}: water kinds: " + ", ".join(f"{kind.name} {(kinds == code).sum() / 1e4:.2f} ha" for code, kind in KINDS.items()), flush=True)
 
         # --- 2 m: vegetation structure for hydraulics: return density per layer, computed as
         # (returns in layer) / (returns in layer and below), i.e. corrected for occlusion from above

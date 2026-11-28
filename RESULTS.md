@@ -264,3 +264,19 @@ A first attempt at a threshold relative to green ground (42%, fitted to Gdansk) 
 - The see-through and roof tests rejected 141 candidates, 7-8 of them on a mapped footprint. On the first area, where the thresholds were set, none was lost.
 - Masts: the 3 that remain are among the about 6 judged real in the side views; thin poles return too few echoes for the continuity condition. High-voltage wires are removed from the trees but are not objects.
 - Not checked by eye: the 3D viewer after the last rebuild, the sand outside the beach, the building objects.
+
+## Kinds of water (both areas)
+
+Every patch of water in the map gets a kind from its size and shape (`water.py`): at least 5 ha is sea or a large lake; a strip (at least 40 m long, 8 times longer than wide) that continues - another strip or the edge of the survey within 60 m - is a river or canal; anything else is a pond. The kinds are those of BDOT10k, so they can be compared (`check-water`). They describe shape: salinity and current are not measurable in these data.
+
+| BDOT10k kind | area inside the survey | our map |
+|---|---|---|
+| sea (Gdansk) | 75.2 ha | sea or large lake 95%, not water 5% |
+| flowing (near Wroclaw) | 2.71 ha | river or canal 59%, not water 41% |
+| standing (Gdansk) | 0.17 ha | pond 72%, not water 28% |
+| standing (near Wroclaw) | 0.76 ha | pond 3%, not water 96% |
+
+- Where water is found, its kind agrees with the map: no sea called a river, no river called a pond. A 107 m long basin in a Gdansk park was called a river until the "continues" condition was added.
+- The misses are misses of water, not of kind. The flowing water not found lies under tree crowns. The two mapped ponds near Wroclaw (0.06 and 0.68 ha) are covered with ground returns and are green all year in Sentinel-2: overgrown or dry, shown as trees and grass. Whether the map or the scan is out of date was not checked on the ground.
+- Of our own "ponds" near Wroclaw (0.13 ha in small patches) only 19% lie at mapped water: puddles, unmapped pools or errors.
+- **Watercourses from the shape of the terrain were tried and not adopted.** Depressions at least 0.3-0.8 m deep in an 11-31 m window, kept where long and narrow: at best 32-55% of mapped streams and ditches found while only 20-36% of the detected strips lay within 5 m of mapped water. Roadside ditches and hollows that no map shows cannot be told from errors without another reference.

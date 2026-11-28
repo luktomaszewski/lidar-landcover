@@ -36,6 +36,8 @@ def main() -> None:
     p.add_argument("--area", default="validation")
     p = sub.add_parser("check-cover", help="compare the land-cover map with BDOT10k classes (reference only)")
     p.add_argument("--area", default="validation")
+    p = sub.add_parser("check-water", help="compare kinds of water with BDOT10k (reference only)")
+    p.add_argument("--area", default="validation")
     p = sub.add_parser("viewer", help="standalone 3D viewer of the classified cloud (one HTML file)")
     p.add_argument("--area", default="validation")
     p.add_argument("--points", type=int, default=300_000)
@@ -84,6 +86,9 @@ def main() -> None:
     if args.step == "check-cover":
         from .reference import check_cover
         check_cover(cfg, args.area)
+    if args.step == "check-water":
+        from .reference import check_water
+        check_water(cfg, args.area)
     if args.step == "viewer":
         from .viewer import build_viewer
         build_viewer(cfg, args.area, args.points)

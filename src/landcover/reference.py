@@ -25,6 +25,7 @@ from shapely.geometry import Polygon, shape
 
 from .config import Config
 from .landcover import LEGEND
+from .water import KINDS
 
 OVERPASS = (              # public Overpass servers are often busy; try them in turn
     "https://overpass-api.de/api/interpreter",
@@ -190,5 +191,39 @@ def check_cover(cfg: Config, area: str = "validation") -> str:
         lines.append(f"| {name} | {total / 1e4:.2f} ha | " + " | ".join(f"{v:.0f}%" for v in share) + " |")
     text = "\n".join(lines) + "\n"
     (cfg.out_dir / f"{area}_landcover_vs_bdot.md").write_text(text)
+    print(text)
+    return text
+
+
+def check_water(cfg: Config, area: str = "validation") -> str:
+    """Kinds of water in our map against the kinds in BDOT10k (layer PTWP_A, attribute RODZAJ)."""
+    with rasterio.open(cfg.out_dir / f"{area}_water_kinds_1m.tif") as src:
+        kinds, transform, bounds = src.read(1), src.transform, tuple(src.bounds)
+    with rasterio.open(cfg.out_dir / f"{area}_landcover_1m.tif") as src:
+        cover = src.read(1)
+    covered = ndimage.binary_fill_holes(cover > 0)
+    geoms, attrs = bdot_layer(cfg, "PTWP_A", bounds)
+    lines = [f"# Kinds of water against BDOT10k, {area} area, {cfg.series} {cfg.year}", "",
+             "BDOT10k is a reference here: not an input and not ground truth. Mapped ponds are often overgrown or dry.", "",
+             "Each row: where BDOT10k has this kind of water, what our map shows (share of the row's area inside the survey).", "",
+             "| BDOT10k | area | " + " | ".join(kind.name for kind in KINDS.values()) + " | water, no kind | not water |", "|---|---|" + "---|" * (len(KINDS) + 2)]
+    mapped = np.zeros(cover.shape, dtype=bool)
+    for name in sorted(set(attrs["RODZAJ"])):
+        chosen = [g for g, k in zip(geoms, attrs["RODZAJ"], strict=True) if k == name and g is not None and not g.is_empty]
+        mask = features.rasterize(chosen, out_shape=cover.shape, transform=transform, fill=0, default_value=1, dtype="uint8").astype(bool) & covered
+        mapped |= mask
+        total = int(mask.sum())
+        if not total:
+            continue
+        share = [100 * int((kinds[mask] == code).sum()) / total for code in KINDS]
+        untyped = 100 * int(((cover == 1) & (kinds == 0) & mask).sum()) / total
+        lines.append(f"| {name} | {total / 1e4:.2f} ha | " + " | ".join(f"{v:.0f}%" for v in share) + f" | {untyped:.0f}% | {100 - sum(share) - untyped:.0f}% |")
+    near = ndimage.binary_dilation(mapped, iterations=3)
+    lines += ["", "| our kind | area | within 3 m of mapped water |", "|---|---|---|"]
+    for code, kind in KINDS.items():
+        ours = kinds == code
+        lines.append(f"| {kind.name} | {ours.sum() / 1e4:.2f} ha | {100 * int((ours & near).sum()) / max(int(ours.sum()), 1):.0f}% |")
+    text = "\n".join(lines) + "\n"
+    (cfg.out_dir / f"{area}_water_vs_bdot.md").write_text(text)
     print(text)
     return text
