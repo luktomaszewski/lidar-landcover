@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import csv
 import re
-import shutil
+import subprocess
 import urllib.request
 from pathlib import Path
 
@@ -38,6 +38,8 @@ def fetch_index(cfg: Config) -> list[dict[str, str]]:
         for field in FIELDS:
             m = re.search(rf"<gugik:{field}>([^<]*)<", member)
             row[field] = m.group(1) if m else ""
+        outline = re.search(r"<gml:posList[^>]*>([^<]*)<", member)
+        row["outline"] = outline.group(1).strip() if outline else ""     # northing easting pairs, EPSG:2180
         # one index year can hold several flights; they differ by the folder in the download URL
         if cfg.product and f"/{cfg.product}/" not in row["url_do_pobrania"]:
             continue
@@ -46,10 +48,16 @@ def fetch_index(cfg: Config) -> list[dict[str, str]]:
 
 
 def _fetch(url: str, target: Path) -> None:
+    """Download with curl to a temporary name, then rename. curl resumes a broken transfer and gives
+    up on a stalled one (under 10 kB/s for 30 s), which a plain socket timeout did not catch reliably."""
     tmp = target.with_suffix(target.suffix + ".part")
-    with urllib.request.urlopen(url, timeout=600) as resp, tmp.open("wb") as out:
-        shutil.copyfileobj(resp, out)
-    tmp.rename(target)
+    command = ["curl", "--fail", "--silent", "--show-error", "--location", "--continue-at", "-", "--retry", "8", "--retry-all-errors",
+               "--retry-delay", "5", "--speed-limit", "10000", "--speed-time", "30", "--output", str(tmp), url]
+    for _ in range(5):
+        if subprocess.run(command, check=False).returncode == 0:
+            tmp.rename(target)
+            return
+    raise SystemExit(f"Could not download {url}")
 
 
 def download_ortho(cfg: Config) -> list[Path]:
@@ -83,7 +91,7 @@ def download(cfg: Config) -> list[Path]:
     index = {row["godlo"]: row for row in fetch_index(cfg)}
     cfg.raw_dir.mkdir(parents=True, exist_ok=True)
     with (cfg.raw_dir / "index.csv").open("w", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=FIELDS)
+        writer = csv.DictWriter(fh, fieldnames=(*FIELDS, "outline"))
         writer.writeheader()
         writer.writerows(index.values())
     paths = []

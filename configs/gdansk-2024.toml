@@ -1,0 +1,65 @@
+# Gdansk, Zaspa and Przymorze (housing estates of tall blocks, a railway, allotments), flight of October 2024, about 75 pts/m2 (thinned to 25).
+# Run with: uv run landcover --config configs/gdansk-2024.toml <step>
+# A different landscape, sensor, density and season than the default run: the model is trained here
+# again, on the sheets south and west of the area of interest.
+
+[data]
+dir = "../data/gdansk"      # relative to this file; kept apart from the default run
+series = "EVRF2007"
+year = 2024                 # available here: KRON86 2011, 2018 (12 pts/m2); EVRF2007 2022 (40 pts/m2: product 77222, tiles 6.221...), 2024 (12 pts/m2)
+product = "81005"
+thin = 3                    # the flight has about 75 pts/m2 (the index says 12); every third point keeps 25 pts/m2 and fits the disk
+# rectangle used to query the tile index, EPSG:2180: north_min, east_min, north_max, east_max
+bbox = [724600, 473100, 728800, 476300]
+
+# Training area: the row of sheets south of the area of interest and the column west of it
+[areas.train]
+tiles = [
+  "N-34-50-C-c-2-4-1-3", "N-34-50-C-c-2-4-1-4", "N-34-50-C-c-2-4-2-3", "N-34-50-C-c-2-4-2-4",
+  "N-34-50-C-c-2-1-4-2", "N-34-50-C-c-2-1-4-4", "N-34-50-C-c-2-3-2-2", "N-34-50-C-c-2-3-2-4",
+]
+
+# Area of interest: 3 x 3 sheets around 54.3972 N, 18.6060 E (the point lies in sheet N-34-50-C-c-2-2-3-4)
+# and a strip north-east of it to the beach and the pier in Brzezno
+[areas.validation]
+tiles = [
+  "N-34-50-C-a-4-4-4-3", "N-34-50-C-a-4-4-4-4",
+  "N-34-50-C-c-2-2-2-1", "N-34-50-C-c-2-2-2-2", "N-34-50-C-d-1-1-1-1",
+  "N-34-50-C-c-2-2-2-3", "N-34-50-C-c-2-2-2-4", "N-34-50-C-d-1-1-1-3",
+  "N-34-50-C-c-2-2-4-2", "N-34-50-C-d-1-1-3-1",
+  "N-34-50-C-c-2-2-3-1", "N-34-50-C-c-2-2-3-2", "N-34-50-C-c-2-2-4-1",
+  "N-34-50-C-c-2-2-3-3", "N-34-50-C-c-2-2-3-4", "N-34-50-C-c-2-2-4-3",
+  "N-34-50-C-c-2-4-1-1", "N-34-50-C-c-2-4-1-2", "N-34-50-C-c-2-4-2-1",
+]
+
+[ortho]
+year = 2023                 # CIR exists here for 2021 and 2023
+color = "CIR"
+pixel = 0.25
+
+[sentinel]
+year = 2024
+max_cloud = 60
+
+[reference]                 # used ONLY to compare results, never as model input
+bdot_teryt = "2261"         # Gdansk
+
+[ground]
+cell = 1.0
+max_window = 18.0
+slope = 0.15
+threshold = 0.25
+slope_scalar = 1.25
+
+[features]
+k_neighbors = 16
+buffer = 15.0
+geometry_min_height = 0.3
+
+[model]
+scheme = "base"
+feature_set = "lidar+nir+s2"
+points_per_class = 400000
+trees = 100
+learning_rate = 0.2
+seed = 2026

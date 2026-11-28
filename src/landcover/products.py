@@ -86,6 +86,7 @@ def make_products(cfg: Config, write_laz: bool = True) -> None:
                 las = laspy.read(cfg.raw_dir / f"{tile}.laz")
                 if cfg.thin > 1:
                     las.points = las.points[:: cfg.thin]
+                    las.points.array = np.ascontiguousarray(las.points.array)   # a strided view cannot be compressed
                 las.classification = code
                 las.write(cfg.out_dir / "laz" / f"{tile}.laz")
             ok = code != 7

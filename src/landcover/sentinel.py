@@ -27,7 +27,13 @@ STAC = "https://earth-search.aws.element84.com/v1/search"
 BANDS = ("green", "red", "nir", "swir16", "scl")
 BAD_SCL = (0, 1, 3, 8, 9, 10, 11)        # no data, saturated, cloud shadow, clouds, cirrus, snow
 LAYERS = ("ndvi_p10", "ndvi_median", "ndvi_p90", "mndwi_median", "mndwi_p90", "clear_count")
-UTM = 32633                               # the area lies in UTM zone 33N, the scenes' own grid
+
+
+def utm_epsg(cfg: Config) -> int:
+    """EPSG code of the UTM zone (north) under the middle of the area: the grid most scenes there come on."""
+    n0, e0, n1, e1 = cfg.bbox
+    lon, _ = Transformer.from_crs(2180, 4326, always_xy=True).transform((e0 + e1) / 2, (n0 + n1) / 2)
+    return 32600 + int((lon + 180) // 6) + 1
 
 
 def composite_path(cfg: Config) -> Path | None:
@@ -53,12 +59,13 @@ def build_composite(cfg: Config) -> Path | None:
         print(f"Sentinel-2 composite already present: {target}")
         return target
     n0, e0, n1, e1 = cfg.bbox
-    to_utm = Transformer.from_crs(2180, UTM, always_xy=True)
+    utm = utm_epsg(cfg)
+    to_utm = Transformer.from_crs(2180, utm, always_xy=True)
     xs, ys = to_utm.transform([e0, e0, e1, e1], [n0, n1, n0, n1])
     left, right = np.floor(min(xs) / 10) * 10 - 100, np.ceil(max(xs) / 10) * 10 + 100
     bottom, top = np.floor(min(ys) / 10) * 10 - 100, np.ceil(max(ys) / 10) * 10 + 100
     shape = (int((top - bottom) / 10), int((right - left) / 10))
-    lon, lat = Transformer.from_crs(UTM, 4326, always_xy=True).transform([left, right], [bottom, top])
+    lon, lat = Transformer.from_crs(utm, 4326, always_xy=True).transform([left, right], [bottom, top])
     scenes = _search(cfg, (lon[0], lat[0], lon[1], lat[1]))
     print(f"{len(scenes)} Sentinel-2 scenes of {cfg.sentinel_year} under {cfg.sentinel_max_cloud}% cloud", flush=True)
 
@@ -69,7 +76,7 @@ def build_composite(cfg: Config) -> Path | None:
             try:
                 for name in BANDS:
                     with rasterio.open(scene["assets"][name]["href"]) as src:
-                        if src.crs.to_epsg() != UTM:
+                        if src.crs.to_epsg() != utm:
                             raise ValueError("scene is on another UTM grid")
                         window = from_bounds(left, bottom, right, top, src.transform)
                         resampling = Resampling.nearest if name == "scl" else Resampling.bilinear
@@ -99,7 +106,7 @@ def build_composite(cfg: Config) -> Path | None:
         ]).astype(np.float32)
     target.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(target, "w", driver="GTiff", height=shape[0], width=shape[1], count=len(LAYERS), dtype="float32",
-                       crs=f"EPSG:{UTM}", transform=from_origin(left, top, 10, 10), compress="deflate") as dst:
+                       crs=f"EPSG:{utm}", transform=from_origin(left, top, 10, 10), compress="deflate") as dst:
         dst.write(layers)
         for i, name in enumerate(LAYERS, start=1):
             dst.set_band_description(i, name)
@@ -113,9 +120,9 @@ def sentinel_features(x: np.ndarray, y: np.ndarray, path: Path | None) -> dict[s
     out = {name: np.full(len(x), np.nan, dtype=np.float32) for name in names}
     if path is None or not path.exists() or not len(x):
         return out
-    ux, uy = Transformer.from_crs(2180, UTM, always_xy=True).transform(x, y)
     with rasterio.open(path) as src:
         data = src.read()
+        ux, uy = Transformer.from_crs(2180, src.crs, always_xy=True).transform(x, y)   # the composite's own UTM zone
         cols = ((ux - src.transform.c) / src.transform.a).astype(np.int64)
         rows = ((uy - src.transform.f) / src.transform.e).astype(np.int64)
     ok = (rows >= 0) & (rows < data.shape[1]) & (cols >= 0) & (cols < data.shape[2])
